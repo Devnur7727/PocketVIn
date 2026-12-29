@@ -1,64 +1,98 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/splash.svg">
-    <img src="assets/logo-light.svg" alt="WingVIn" width="460">
-  </picture>
+  <img src="assets/pocketvin-logo.png" alt="PocketVIn" width="460">
 </p>
 
-<h1 align="center">WingVIn</h1>
+<h1 align="center">PocketVIn</h1>
 
 <p align="center">
-  PengVIn with wings: the Windows port
+  <strong>AMD Handheld APU Core-Engine Fork of WingVIn / PengVIn (Linux &amp; Windows)</strong>
 </p>
 
-## Note
+<p align="center">
+  <a href="https://github.com/Devnur7727/PocketVIn/actions/workflows/pocketvin-check.yml">
+    <img src="https://github.com/Devnur7727/PocketVIn/actions/workflows/pocketvin-check.yml/badge.svg?branch=handheld/core-engine" alt="PocketVIn Check">
+  </a>
+  <img src="https://img.shields.io/badge/status-in%20development-orange" alt="Still in development">
+  <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later">
+</p>
 
-WingVIn is PengVIn (`rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b`) for Windows. It follows PengVIn's own changes closely and still
-builds for Linux. It plays your own dump of the title; nothing of the title is in here or comes with it.
+> [!WARNING]
+> **Still in active development — experimental & not yet tested on real handheld hardware.**
+>
+> All PocketVIn-specific tuning flags are **conservatively OFF by default** under `POCKETVIN_PROFILE=auto` so upstream WingVIn v0.1.19 behavior stays unchanged until each optimization is benchmarked on actual devices. No FPS claims are made before real hardware measurements.
 
-It is a port of its own: please don't take its problems to PengVIn.
+---
 
-WingVIn's maintainer is `maxwell_wingvin#3738` on Fluxer.
+## About & Transparency
 
-## Requirements
+**PocketVIn** is an experimental, open-source (`GPL-3.0-or-later`) fork of **[WingVIn](https://oak.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho)** (`v0.1.19` @ `12f49f4`) and **[PengVIn](https://oak.radicle.garden/z2K8fticzSEZb5PF9YDFk2GHY3V3b)**.
 
-- Windows 10 22H2 or Windows 11, 64-bit, with an AVX2-capable CPU and 32 GB of memory.
-- AMD, RDNA 2, 3 or 4, with a recent Adrenalin driver and Resizable BAR (Smart Access Memory) switched on in the BIOS.
-  Played on all three.
-- About 10 GB of free space beside the title, best on an SSD.
+- Contains **no title files or proprietary assets** — runs only a user-supplied dump.
+- It is an **independent experimental fork**: please do **not** report PocketVIn issues to PengVIn or WingVIn maintainers.
+- Focuses strictly on **core engine execution** (unified memory / zero-copy, cache/reserve budgets, single-L3 CPU & shared-TDP scheduling, frame pacing, submission, and native RDNA 2/3 shaders) **without lowering graphics settings**.
 
-NVIDIA cards are untested on Windows.
+## Target Hardware (AMD Handheld APUs Only)
 
-## Install
+| Target | OS | CPU | iGPU | Memory |
+| --- | --- | --- | --- | --- |
+| **RDNA 2 handheld class** (e.g., Steam Deck) | Linux (SteamOS / Bazzite) | Zen 2, 4C/8T single L3 | RDNA 2 (`gfx10.3`) | 16 GB LPDDR5 UMA |
+| **RDNA 3 handheld class** (e.g., ROG Ally Z1 Extreme) | Windows 11 & Linux (Bazzite / SteamOS) | Zen 4, 8C/16T single L3 | RDNA 3 (`gfx11`) | 16 GB LPDDR5 UMA |
 
-The finished program is in a project of its own, `rad:zzbj1A2SA56Gua1K7xVoMCgMi53D`. With [Git](https://git-scm.com):
+Capability-based scaling also covers 24 GB / 32 GB AMD APUs. NVIDIA/NVK/Nouveau/DLSS paths are intentionally out of scope (see [docs/PROJECT_RULES.md](docs/PROJECT_RULES.md)).
+
+## Current Status
+
+- [x] `crates/pengvin-apu/` — zero-dep profile, explicit `DetectionState`, UMA `MemoryCoordinator` with hysteresis, adaptive worker/spin/linger helpers, and unit tests
+- [x] Double-green CI (`ubuntu-latest` + `windows-latest`) on `pengvin-apu` tests and `cargo check` across modified core crates
+- [x] Independent opt-in switches for memory, DirectStorage, topology, worker pool, spin/linger/pacing, compiler permit cap, and diagnostics (`POCKETVIN_DIAGNOSTICS=1`)
+- [x] Upstream WingVIn v0.1.19 Linux compile fix (`speed_log.rs` `own_driver` cfg guard)
+- [x] Source-verified architecture docs under [`docs/architecture/`](docs/architecture/README.md)
+- [ ] Real handheld hardware benchmarking & promoting verified winners to default-ON
+- [ ] Full Rust-side shadow/feed bypass proof for true zero-copy UMA
+- [ ] Auditing & validating missing RDNA 3 (`gfx11`) native shader variants
+- [ ] Driver-level `mesa.patch` `GTT_WC` vs cached GTT experiments (separate branch)
+
+## Diagnostics & Opt-In Testing Flags
+
+All experimental changes are **OFF** by default (`POCKETVIN_PROFILE=auto`). Start with diagnostics:
 
 ```sh
-git clone --depth 1 https://seed.radicle.garden/zzbj1A2SA56Gua1K7xVoMCgMi53D.git WingVIn-Download
+# 5-second aggregated vk/feed scan/copy/shadow counters (zero policy changes)
+POCKETVIN_DIAGNOSTICS=1 PENGVIN_STREAM_TELL=1 <launch command>
 ```
 
-1. Unpack `WingVIn-windows-x64.zip` from there into a folder you can write to, not under "Program Files".
-2. Start `WingVIn.exe` and choose the folder of your dump.
-3. Press Play. The first start prepares every shader once, which takes a few minutes. Later starts use them again.
-
-Nothing is installed into Windows. Saves, settings and shaders stay in that folder. The launcher looks for updates,
-checks their signature and fetches only the parts that changed; Radicle is not needed for that.
-
-Everything is set in the launcher and in the title's own pause menu, by pad or by mouse and keyboard.
-[KEYBINDS.txt](KEYBINDS.txt) has the keys.
+See [docs/HANDHELD_BENCHMARK_GUIDE.md](docs/HANDHELD_BENCHMARK_GUIDE.md) for the complete single-flag A/B test matrix (`POCKETVIN_APU_UNIFIED_POOLS`, `POCKETVIN_SMALL_BLOCK_RESERVE`, `POCKETVIN_SLIM_RESERVE`, `POCKETVIN_START_HEAPS_ON_DEMAND`, `POCKETVIN_DSTORAGE_TUNING`, `POCKETVIN_UMA_COORDINATOR`, `POCKETVIN_TOPOLOGY_SHARE_CACHE`, `POCKETVIN_WORK_POOL_TUNING`, `POCKETVIN_SPIN_TUNING`, `POCKETVIN_SENDER_TUNING`, `POCKETVIN_PACING_TUNING`, `POCKETVIN_COMPILER_PERMIT_CAP`, `POCKETVIN_NO_SHADOW`, `POCKETVIN_HOST_CACHED_SPILL`, `POCKETVIN_DISABLE_ARENA_COPIES`, `POCKETVIN_PRESENT_BESIDE`).
 
 ## Build
 
+**Windows:**
 ```powershell
 .\build-windows.ps1
 ```
+See [patches/windows/README.md](patches/windows/README.md) for building `vulkan_radeon.dll`.
 
-The script says what it needs. [patches/windows](patches/windows/README.md) has the graphics driver. On Linux,
-`./install.sh` works as PengVIn's does.
+**Linux:**
+```sh
+./install.sh
+```
 
-[docs/WINGVIN.md](docs/WINGVIN.md) lists what differs from PengVIn and what comes from other projects.
+## Documentation
+
+- [AGENTS.md](AGENTS.md) & [docs/PROJECT_RULES.md](docs/PROJECT_RULES.md) — strict engineering & scope rules
+- [docs/architecture/README.md](docs/architecture/README.md) — full source-verified codebase map
+- [docs/HANDHELD_ENGINE_PLAN.md](docs/HANDHELD_ENGINE_PLAN.md) — core engine optimization plan
+- [docs/HANDHELD_BENCHMARK_GUIDE.md](docs/HANDHELD_BENCHMARK_GUIDE.md) — reproducible A/B testing guide
+- [docs/RDNA3_AND_DRIVER_AUDIT.md](docs/RDNA3_AND_DRIVER_AUDIT.md) — RDNA 2 vs RDNA 3 shader & driver audit
+- [docs/WINGVIN.md](docs/WINGVIN.md) — upstream WingVIn changes over PengVIn
+
+## Branches
+
+- **`handheld/core-engine`** *(default)* — active PocketVIn development
+- **`main`** — clean imported base of upstream WingVIn v0.1.19 (`12f49f4577ebb15386f9021e3c7775c4697507d4`)
 
 ## Credits
+
+Built on **WingVIn** (`maxwell_wingvin#3738` / `wingvindev`), **PengVIn**, and all upstream contributors:
 
 - 2SHY
 - AnitaNothahit
