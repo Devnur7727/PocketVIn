@@ -1,4 +1,4 @@
-# Handheld Core Engine Optimization Plan
+# PocketVIn — Handheld Core Engine Optimization Plan
 
 Target hardware:
 - **Steam Deck**: Linux (SteamOS / Bazzite), Zen 2 4C/8T (single L3), RDNA 2 (`gfx10.3`), 16 GB LPDDR5 shared UMA.
