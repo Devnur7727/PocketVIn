@@ -22,6 +22,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Avoid cached proc-macro SIGILL across mixed GitHub runner CPUs (overrides .cargo/config.toml target-cpu=native).
+  RUSTFLAGS: "-C target-cpu=x86-64-v3"
 
 jobs:
   apu-tests-and-check:
@@ -75,7 +77,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: pocketvin-${{ runner.os }}
+          key: pocketvin-v2-${{ runner.os }}
 
       - name: Run pengvin-apu unit tests
         run: cargo test -p pengvin-apu
