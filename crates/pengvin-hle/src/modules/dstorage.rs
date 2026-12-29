@@ -851,7 +851,7 @@ pub fn use_fast_bcpack(on: bool) {
 const WORKER_NICE: i32 = 10;
 
 fn trim_after(available: usize) -> Duration {
-    if available <= blocks::RESERVE { blocks::REFRESH } else { Duration::from_secs(30) }
+    if available <= blocks::reserve_bytes() { blocks::REFRESH } else { Duration::from_secs(30) }
 }
 
 /// Test: PENGVIN_STREAM_TELL=1 says every five seconds how many requests were done, how long they waited for a
@@ -903,7 +903,7 @@ fn work(scheduler: &'static Scheduler, index: usize) {
                 drop(lanes);
                 let (_, available) = blocks::available();
                 idle.trim(now, available, &buffers::LARGE);
-                if available <= blocks::RESERVE {
+                if available <= blocks::reserve_bytes() {
                     blocks::trim_decoded(available);
                 }
                 lanes = scheduler.lock();
