@@ -1,6 +1,6 @@
 # AGENTS.md — PocketVIn
 
-Always read and obey [docs/PROJECT_RULES.md](docs/PROJECT_RULES.md) before modifying anything in this repository.
+Always read and obey [docs/PROJECT_RULES.md](docs/PROJECT_RULES.md) and review [docs/architecture/README.md](docs/architecture/README.md) before modifying anything in this repository.
 
 ## Quick Rules Summary
 1. **AMD handheld APUs ONLY:** Target **Steam Deck** (Linux, Zen 2 4C/8T, RDNA 2 `gfx10.3`, 16 GB) and **ROG Ally Z1 Extreme** (Windows 11 & Linux, Zen 4 8C/16T, RDNA 3 `gfx11`, 16 GB).
