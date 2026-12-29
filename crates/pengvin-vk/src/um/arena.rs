@@ -75,7 +75,10 @@ impl Part {
     }
 
     fn wanted(&self) -> bool {
-        self.switch.on() && self.cut.on() && (self.range.start != SKINS || SKINS_TOLD.load(Ordering::Acquire))
+        !pengvin_apu::disable_arena_copies()
+            && self.switch.on()
+            && self.cut.on()
+            && (self.range.start != SKINS || SKINS_TOLD.load(Ordering::Acquire))
     }
 
     fn turned(&self) -> bool {

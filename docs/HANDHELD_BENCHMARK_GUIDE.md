@@ -45,9 +45,13 @@ POCKETVIN_PROFILE=auto PENGVIN_STREAM_TELL=1 <launch command>
    ```sh
    POCKETVIN_CRITICAL_SPIN_CAP=64 POCKETVIN_SPIN_TAIL_NS=0 <launch command>
    ```
-5. **Streaming keep comparison** (`4` = default APU, `15` = desktop double-cache, `0` = zero cache):
+5. **Skip 100 MiB arena streaming-store copies** (designed for discrete PCIe cards — test on shared LPDDR5!):
    ```sh
-   PENGVIN_TEST_KEEPS=0 PENGVIN_STREAM_TELL=1 <launch command>
+   POCKETVIN_PROFILE=auto POCKETVIN_DISABLE_ARENA_COPIES=1 <launch command>
+   ```
+6. **Streaming keep & decoder count comparison** (`4` = default APU, `15` = desktop double-cache, `0` = zero cache; `PENGVIN_DSTORAGE_WORKERS` overrides thread count on 8C Z1E):
+   ```sh
+   PENGVIN_TEST_KEEPS=0 PENGVIN_DSTORAGE_WORKERS=3 PENGVIN_STREAM_TELL=1 <launch command>
    ```
 
 ## 4. Already Verified Active Automatically on APUs

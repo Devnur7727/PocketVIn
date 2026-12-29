@@ -80,6 +80,12 @@ pub fn start_heaps_on_demand_default() -> bool {
     env_flag("POCKETVIN_START_HEAPS_ON_DEMAND").unwrap_or_else(apu_active)
 }
 
+/// Whether `um/arena.rs` should skip copying `CARD_CONSTANTS`/`CARD_SKINS`/`CARD_SCENE_TABLES`
+/// (100 MiB via streaming stores meant for discrete PCIe cards). Opt-in until hardware-verified.
+pub fn disable_arena_copies() -> bool {
+    env_flag("POCKETVIN_DISABLE_ARENA_COPIES").unwrap_or(false)
+}
+
 /// Optional override to test `PRESENT_BESIDE` on AMD/RADV (`POCKETVIN_PRESENT_BESIDE=1|0`).
 pub fn present_beside_override() -> Option<bool> {
     env_flag("POCKETVIN_PRESENT_BESIDE")

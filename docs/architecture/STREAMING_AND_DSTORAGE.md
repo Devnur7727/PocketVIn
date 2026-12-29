@@ -46,7 +46,7 @@ Set **`PENGVIN_STREAM_TELL=1`** to log every 5 seconds:
 - `loaded.rs` (491 lines) — loaded mip records
 - `fake.rs` (420 lines), `views.rs` (400 lines), `readback.rs` (210 lines), `hold.rs` (209 lines), `ahead.rs` (144 lines), `lod_scale.rs` (128 lines), `pace.rs` (107 lines), `imposters.rs` (39 lines), plus 6 unit test files.
 
-**Future read-only audit item:** Check whether `mips/pace.rs` and `mips/hold.rs` retain higher mip levels longer than needed on 16 GB APUs under pressure.
+**Verified behavior (`mips/pace.rs`, `mips/hold.rs`):** Both are already adaptive — `Pace` measures real nanosecond cost per texture change and clamps per-tick quota dynamically; `Hold` tracks a 60 s half-life surge window (`SURGE_HALVES = 60.0`) and releases older held mips proportionally to `pressure`. No blind tweak needed.
 
 ---
 

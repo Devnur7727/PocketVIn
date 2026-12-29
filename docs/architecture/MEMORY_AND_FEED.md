@@ -11,7 +11,7 @@ This is the most critical subsystem for 16 GB AMD handheld APUs (Steam Deck & RO
 Submodules in `crates/pengvin-vk/src/um/`:
 - `arena.rs` (417 lines) — keeps 3 hot heap slices in "card memory" (`CARD_CONSTANTS`, `CARD_SKINS`, `CARD_SCENE_TABLES`, **all `Always` ON**!). Uses AVX2 non-temporal streaming stores (`_mm256_stream_si256` + `_mm_sfence`):
   - `BYTES = 100 MiB`, `SKINS = 43.5 MiB`, `TABLES = 84.5 MiB`.
-  - **APU audit note (NOT changed yet):** Switch descriptions literally state *"not in RAM read over PCIe"*. On an APU where "card memory" and system RAM are the **same physical LPDDR5**, copying those 100 MiB via streaming stores wastes memory capacity, CPU cycles, and bandwidth. Candidate for an A/B experiment on real Deck/Z1E hardware.
+  - **PocketVIn opt-in test flag:** `POCKETVIN_DISABLE_ARENA_COPIES=1` gates `Part::wanted()` (`arena.rs:77`) so Deck/Z1E can A/B test skipping those 100 MiB streaming-store copies without editing code (default `false`).
 - `binds.rs`, `bind_stats.rs`, `dense.rs`, `pace.rs`, `swaps.rs`, `tests.rs` (plus `nvk.rs` — skip per project rules).
 
 Key `um.rs` globals/APIs:
