@@ -21,11 +21,11 @@
 Verified directly against `crates/pengvin-gpu/src/d3d12x/native/registry.rs` (`Rdna2`: **30** entries vs `Rdna3`: **15** entries).
 
 ### Group A — Already have `#ifdef PENGVIN_GFX11` code, just unregistered for `Rdna3` (3 files)
-| File | `#ifdef` counts (`g103` / `g11` / `g12`) | Registry lines | Priority |
+| File | `#ifdef` counts (`g103` / `g11` / `g12`) | Registry lines | Priority & Audit Notes |
 | --- | --- | --- | --- |
-| `primary_shade.comp` | `0` / **`5`** / `5` | `1869–1882` (`Rdna2`, `Rdna4` only) | **Highest** (primary shading pass) |
-| `irradiance_cache_shade_verify.comp` | `0` / **`7`** / `7` | `1851` (`Rdna2` only for `_shade`) | **High** (GI shading) |
-| `vehicle.frag` | `0` / **`1`** / `1` | `Rdna2`, `Rdna4` only | Medium |
+| `primary_shade.comp` | `0` / **`5`** / `5` | `1869–1882` (`Rdna2`, `Rdna4` only) | **Highest.** Verified branches (`lines 2, 92, 135, 159, 242`): `SAMPLER_CUBE_WRAP = 0x00000000u` (vs `0x10000000u`), `SAMPLER_MAX_LOD = 0x00c00000u` (matches `GFX103`), `#include "typed_buffer_gfx12.glsl"`, `addRecord` subgroup-lane offset + `0x00016facu` descriptor word. Test behind a dedicated flag before enabling. |
+| `irradiance_cache_shade_verify.comp` | `0` / **`7`** / `7` | `1851` (`Rdna2`, `Rdna4` only for `_shade`) | **High.** Same `GFX11` `SAMPLER_CUBE_WRAP`, `typed_buffer_gfx12.glsl`, `fmt_store`, and `addRecord` logic (`lines 116, 160, 184, 285, 295, 3876, 3891`). Verify `typed_buffer_gfx12.glsl` OOB/format semantics on real `gfx11`. |
+| `vehicle.frag` | `0` / **`1`** / `1` | `Rdna2`, `Rdna4` only | Medium (**caution:** paired `vehicle.mesh` still lacks `GFX11` — `g103=4, g11=0, g12=0`. Verify pipeline pairing before enabling). |
 
 ### Group B — Zero arch `#ifdef`s (generic GLSL, `Rdna2` registered, `Rdna3` missing — 6 files)
 - `cascade.mesh`
