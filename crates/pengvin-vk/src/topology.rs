@@ -111,16 +111,18 @@ impl Plan {
         self.render = Some(all.without(&sim));
     }
 
-    /// Windows, one cache for all cores: the title's workers take each other's jobs as on processors with two caches,
-    /// each on any core, for a thread that sleeps and wakes is dearer there. (Test) `PENGVIN_TEST_SPLIT=0` is without.
-    #[cfg(windows)]
+    /// Single-L3 cache sharing: on Windows with >= 12 logical threads, or on detected/forced APUs
+    /// (covering 4C/8T and 8C/16T handhelds on both Linux and Windows).
+    /// (Test) `PENGVIN_TEST_SPLIT=0` disables it.
     fn share_one_cache(&mut self, host: &cpu::Topology, placement: &Placement) {
-        const LEAST: usize = 12;
+        const LEAST_DESKTOP_WIN: usize = 12;
         let all = placement.all();
+        let apu = pengvin_apu::apu_active();
+        let eligible = apu || (cfg!(windows) && all.len() >= LEAST_DESKTOP_WIN);
         if self.affinity != Affinity::Split
             || self.sim_workers.is_some()
             || host.l3.len() != 1
-            || all.len() < LEAST
+            || !eligible
             || std::env::var("PENGVIN_TEST_SPLIT").is_ok_and(|asked| asked == "0")
         {
             return;
@@ -200,7 +202,6 @@ pub fn plan() -> &'static Plan {
             }
         }
         plan.split_small_caches(host, placement);
-        #[cfg(windows)]
         plan.share_one_cache(host, placement);
         plan
     })

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 iced-x86.workspace = true
+pengvin-apu.workspace = true
 pengvin-core.workspace = true
 pengvin-loader.workspace = true
 pengvin-mod.workspace = true

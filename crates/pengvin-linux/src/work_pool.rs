@@ -73,7 +73,8 @@ impl Shared {
     fn finish(&self) {
         // Count the caller while it spins so the last worker only wakes a caller that
         // may park. The acquire observes all workers through the counter's release sequence.
-        for _ in 0..512 {
+        let spins = pengvin_apu::cpu::work_pool_finish_spins(pengvin_apu::apu_active());
+        for _ in 0..spins {
             if self.remaining.load(Ordering::Acquire) == 1 {
                 return;
             }
@@ -168,11 +169,13 @@ impl Drop for WorkPool {
 static POOL: LazyLock<WorkPool> = LazyLock::new(|| {
     // Use at most half the host's hardware threads (capped at MAX_THREADS) so feed diffing and
     // page-table scanning share one worker pool and leave headroom for the title and compile pool.
-    let threads = std::thread::available_parallelism()
+    let logical = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1)
-        / 2;
-    WorkPool::new(threads.clamp(1, MAX_THREADS))
+        .unwrap_or(1);
+    let threads = logical / 2;
+    let apu = pengvin_apu::apu_active();
+    let cap = pengvin_apu::cpu::work_pool_cap((logical / 2).max(1) as u16, apu).min(MAX_THREADS);
+    WorkPool::new(threads.clamp(1, cap))
 });
 
 /// Total threads available in the shared feed/scan pool (caller + spawned background workers).

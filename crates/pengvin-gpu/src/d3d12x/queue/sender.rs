@@ -11,9 +11,6 @@ use crate::vk::sent::idle;
 
 pengvin_core::switch!(PRESENT_BESIDE = "dev.gpu.present_beside", NvidiaAndNvk, Live, "Lets the title begin its next frame while the last one is being shown.");
 
-const IDLE_TICKS: u32 = 200_000;
-const SHORT_TICKS: u32 = 20_000;
-const LONG_TICKS: u32 = 136_000;
 const LOOK_EVERY: Duration = Duration::from_micros(200);
 
 struct Given {
@@ -102,10 +99,16 @@ fn move_on() {
     }
 }
 
+fn linger_ticks() -> (u32, u32, u32) {
+    pengvin_apu::cpu::sender_linger_ticks(pengvin_apu::apu_active())
+}
+
 pub(super) fn hand_and_present(key: usize, lane: usize, pending: SmallVec<[Pending; 1]>) -> u64 {
-    if !PRESENT_BESIDE.on() {
+    let beside = pengvin_apu::present_beside_override().unwrap_or_else(|| PRESENT_BESIDE.on());
+    if !beside {
         return hand_and_wait(key, lane, pending);
     }
+    let (idle_ticks, _, _) = linger_ticks();
     let asked_ns = crate::frame::monotonic_ns();
     ASKED.fetch_add(1, Ordering::SeqCst);
     let called = hand(key, lane, pending);
@@ -114,7 +117,7 @@ pub(super) fn hand_and_present(key: usize, lane: usize, pending: SmallVec<[Pendi
         if PRESENTING_NS.load(Ordering::SeqCst) >= asked_ns || DONE.load(Ordering::SeqCst).wrapping_sub(called) as i32 >= 0 {
             break;
         }
-        if !wait::watch(&MOVED_ON, seen, IDLE_TICKS) {
+        if !wait::watch(&MOVED_ON, seen, idle_ticks) {
             futex::wait(&MOVED_ON, seen, Deadline::Never);
         }
     }
@@ -123,6 +126,7 @@ pub(super) fn hand_and_present(key: usize, lane: usize, pending: SmallVec<[Pendi
 }
 
 pub(super) fn hand_and_wait(key: usize, lane: usize, pending: SmallVec<[Pending; 1]>) -> u64 {
+    let (idle_ticks, _, _) = linger_ticks();
     let asked_ns = crate::frame::monotonic_ns();
     ASKED.fetch_add(1, Ordering::SeqCst);
     let called = hand(key, lane, pending);
@@ -131,7 +135,7 @@ pub(super) fn hand_and_wait(key: usize, lane: usize, pending: SmallVec<[Pending;
         if done.wrapping_sub(called) as i32 >= 0 {
             break;
         }
-        if !wait::watch(&DONE, done, IDLE_TICKS) {
+        if !wait::watch(&DONE, done, idle_ticks) {
             futex::wait(&DONE, done, Deadline::Never);
         }
     }
@@ -170,9 +174,10 @@ pub(super) fn asked() -> bool {
 }
 
 fn doze() {
+    let (_, short_ticks, _) = linger_ticks();
     let seen = CALLS.load(Ordering::SeqCst);
     let given = || asked() || WAITING.load(Ordering::Acquire) != 0;
-    if given() || wait::watch(&CALLS, seen, SHORT_TICKS) {
+    if given() || wait::watch(&CALLS, seen, short_ticks) {
         return;
     }
     sleep(seen, Deadline::Monotonic(clock::monotonic() + LOOK_EVERY));
@@ -184,11 +189,12 @@ pub(super) fn linger(until: Linger) -> u64 {
         doze();
         return 0;
     }
+    let (_, short_ticks, long_ticks) = linger_ticks();
     let ticks_left = |end: u64| u32::try_from(end.saturating_sub(ticks())).unwrap_or(0);
     let end = ticks()
         + u64::from(match until {
-            Linger::Next => SHORT_TICKS,
-            Linger::Whole | Linger::Deep => LONG_TICKS,
+            Linger::Next => short_ticks,
+            Linger::Whole | Linger::Deep => long_ticks,
         });
     loop {
         let seen = CALLS.load(Ordering::SeqCst);
@@ -219,7 +225,7 @@ fn run() {
             move_on();
             continue;
         }
-        if wait::watch(&CALLS, seen, IDLE_TICKS) {
+        if wait::watch(&CALLS, seen, linger_ticks().0) {
             continue;
         }
         let _did = super::holds::doing("asleep", String::new);

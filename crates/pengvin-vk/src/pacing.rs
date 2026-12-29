@@ -54,7 +54,7 @@ const HISTORY: usize = 64;
 const SIM_PENDING_MOST: usize = 4;
 const SIM_WORK_HISTORY: usize = 8;
 /// How long before a deadline a sleep stops sleeping and spins: a sleep wakes up to tens of microseconds late.
-const SPIN_TAIL_NS: u64 = 150_000;
+/// Desktop default lives in `pengvin_apu::cpu::pacing_spin_tail_ns(false)` (150 µs; 35 µs on APUs).
 /// The most a flip wait waits for the presents before it to be settled on the screen.
 const UNSHOWN_MOST_NS: u64 = 1_000_000_000;
 /// The most frames `display.frame_latency` may keep on the card: the swapchain's three images present the image of the
@@ -82,16 +82,17 @@ impl Clock for System {
         crate::frame::monotonic_ns()
     }
 
-    /// Sleeps through the bulk of the span and spins its last [`SPIN_TAIL_NS`].
+    /// Sleeps through the bulk of the span and spins its last tail (reduced on APUs).
     fn sleep_until(&self, t: u64) {
         let now = self.now();
         if t <= now {
             return;
         }
-        if t - now > SPIN_TAIL_NS {
+        let tail_ns = pengvin_apu::cpu::pacing_spin_tail_ns(pengvin_apu::apu_active());
+        if t - now > tail_ns {
             let _waiting = pengvin_probe::waiting(pengvin_probe::Wait::Limiter, 0, 0);
             // A preemption here or a signal during the sleep must not move the frame deadline.
-            let wake = std::time::Duration::from_nanos(t - SPIN_TAIL_NS);
+            let wake = std::time::Duration::from_nanos(t - tail_ns);
             clock::sleep_until(Deadline::Monotonic(wake));
         }
         while self.now() < t {
