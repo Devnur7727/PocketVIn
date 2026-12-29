@@ -46,8 +46,8 @@ struct RuntimeState {
     pressure_transitions: u64,
     trim_requests: u64,
     high_pressure_ms: u64,
-    decoded_reclaimed_bytes: u64,
-    decoded_retained_bytes: u64,
+    decoded_chunk_storage_reclaimed_bytes: u64,
+    decoded_chunk_storage_retained_bytes: u64,
 }
 
 impl Default for RuntimeState {
@@ -59,21 +59,84 @@ impl Default for RuntimeState {
             pressure_transitions: 0,
             trim_requests: 0,
             high_pressure_ms: 0,
-            decoded_reclaimed_bytes: 0,
-            decoded_retained_bytes: 0,
+            decoded_chunk_storage_reclaimed_bytes: 0,
+            decoded_chunk_storage_retained_bytes: 0,
         }
     }
 }
 
-/// Aggregated UMA coordinator telemetry snapshot (populated while `POCKETVIN_DIAGNOSTICS=1` or active).
+impl RuntimeState {
+    fn evaluate_at(
+        &mut self,
+        profile: &HardwareProfile,
+        mode: ProfileMode,
+        snap: &MemorySnapshot,
+        now: Instant,
+    ) -> MemoryDecision {
+        if let (Some(prev), Some(last)) = (self.last_decision, self.last_eval)
+            && now.duration_since(last).as_millis() < 50
+        {
+            return prev;
+        }
+        let prev_pressure = self.coordinator.pressure();
+        if let Some(last) = self.last_eval
+            && prev_pressure >= PressureLevel::High
+        {
+            self.high_pressure_ms = self
+                .high_pressure_ms
+                .saturating_add(now.duration_since(last).as_millis() as u64);
+        }
+        let decision = self.coordinator.evaluate(profile, mode, snap);
+        if decision.pressure != prev_pressure {
+            self.pressure_transitions = self.pressure_transitions.saturating_add(1);
+        }
+        self.last_decision = Some(decision);
+        self.last_eval = Some(now);
+        decision
+    }
+
+    fn record_trim_request(&mut self, active: bool) {
+        if !active {
+            return;
+        }
+        self.trim_requests = self.trim_requests.saturating_add(1);
+    }
+
+    fn record_decoded_chunk_storage(&mut self, reclaimed_bytes: u64, retained_bytes: u64, active: bool) {
+        if !active {
+            return;
+        }
+        self.decoded_chunk_storage_reclaimed_bytes = self
+            .decoded_chunk_storage_reclaimed_bytes
+            .saturating_add(reclaimed_bytes);
+        self.decoded_chunk_storage_retained_bytes = retained_bytes;
+    }
+
+    fn stats(&self) -> CoordinatorStats {
+        CoordinatorStats {
+            pressure: self.coordinator.pressure(),
+            pressure_transitions: self.pressure_transitions,
+            trim_requests: self.trim_requests,
+            high_pressure_ms: self.high_pressure_ms,
+            decoded_chunk_storage_reclaimed_bytes: self.decoded_chunk_storage_reclaimed_bytes,
+            decoded_chunk_storage_retained_bytes: self.decoded_chunk_storage_retained_bytes,
+        }
+    }
+}
+
+/// Cumulative UMA coordinator telemetry snapshot (populated while `POCKETVIN_DIAGNOSTICS=1` or active).
+///
+/// Note: `decoded_chunk_storage_*` counts `chunks.len() * chunk_bytes` only — it excludes
+/// `HashMap` tables, keys, and allocator overhead. All counters except `pressure` and
+/// `decoded_chunk_storage_retained_bytes` are cumulative since process start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CoordinatorStats {
     pub pressure: PressureLevel,
     pub pressure_transitions: u64,
     pub trim_requests: u64,
     pub high_pressure_ms: u64,
-    pub decoded_reclaimed_bytes: u64,
-    pub decoded_retained_bytes: u64,
+    pub decoded_chunk_storage_reclaimed_bytes: u64,
+    pub decoded_chunk_storage_retained_bytes: u64,
 }
 
 static RUNTIME: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
@@ -163,58 +226,34 @@ pub fn update_memory_snapshot(snap: MemorySnapshot) -> MemoryDecision {
     let mode = profile_mode();
     let now = Instant::now();
     let mut state = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    if let (Some(prev), Some(last)) = (state.last_decision, state.last_eval)
-        && now.duration_since(last).as_millis() < 50
-    {
-        return prev;
-    }
-    let prev_pressure = state.coordinator.pressure();
-    if let Some(last) = state.last_eval
-        && prev_pressure >= PressureLevel::High
-    {
-        state.high_pressure_ms = state
-            .high_pressure_ms
-            .saturating_add(now.duration_since(last).as_millis() as u64);
-    }
-    let decision = state.coordinator.evaluate(&profile, mode, &snap);
-    if decision.pressure != prev_pressure {
-        state.pressure_transitions = state.pressure_transitions.saturating_add(1);
-    }
-    state.last_decision = Some(decision);
-    state.last_eval = Some(now);
-    decision
+    state.evaluate_at(&profile, mode, &snap, now)
 }
 
 /// Record a coordinator-triggered heap trim request (no-op unless diagnostics or coordinator is active).
 pub fn record_trim_request() {
-    if !diagnostics_enabled() && !uma_coordinator_enabled() {
+    let active = diagnostics_enabled() || uma_coordinator_enabled();
+    if !active {
         return;
     }
     let mut state = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    state.trim_requests = state.trim_requests.saturating_add(1);
+    state.record_trim_request(active);
 }
 
-/// Record decoded-cache bytes reclaimed and retained after a trim pass.
-pub fn record_decoded_cache(reclaimed_bytes: u64, retained_bytes: u64) {
-    if !diagnostics_enabled() && !uma_coordinator_enabled() {
+/// Record decoded chunk-storage bytes (`chunks.len() * chunk_bytes`, excluding map/key/allocator
+/// overhead) reclaimed and retained after a trim pass.
+pub fn record_decoded_chunk_storage(reclaimed_bytes: u64, retained_bytes: u64) {
+    let active = diagnostics_enabled() || uma_coordinator_enabled();
+    if !active {
         return;
     }
     let mut state = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    state.decoded_reclaimed_bytes = state.decoded_reclaimed_bytes.saturating_add(reclaimed_bytes);
-    state.decoded_retained_bytes = retained_bytes;
+    state.record_decoded_chunk_storage(reclaimed_bytes, retained_bytes, active);
 }
 
-/// Snapshot coordinator statistics without changing policy state.
+/// Snapshot cumulative coordinator statistics without changing policy state.
 pub fn coordinator_stats() -> CoordinatorStats {
     let state = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    CoordinatorStats {
-        pressure: state.coordinator.pressure(),
-        pressure_transitions: state.pressure_transitions,
-        trim_requests: state.trim_requests,
-        high_pressure_ms: state.high_pressure_ms,
-        decoded_reclaimed_bytes: state.decoded_reclaimed_bytes,
-        decoded_retained_bytes: state.decoded_retained_bytes,
-    }
+    state.stats()
 }
 
 /// Read the latest cached [`MemoryDecision`] without re-evaluating or allocating.
@@ -504,6 +543,170 @@ mod tests {
         assert_eq!(transitions, 1, "second tight sample should transition");
         let _ = coord.evaluate(&p, ProfileMode::Auto, &calm);
         assert!(coord.pressure() >= PressureLevel::High);
+    }
+
+    #[test]
+    fn runtime_pressure_duration_tracks_only_high_and_above() {
+        use std::time::Duration;
+        let p = deck_16gb();
+        let mut state = RuntimeState::default();
+        let t0 = Instant::now();
+        let calm = MemorySnapshot {
+            physical_total: 16 * GIB,
+            host_available: 8 * GIB,
+            ..Default::default()
+        };
+        let tight = MemorySnapshot {
+            physical_total: 16 * GIB,
+            host_available: 128 * MIB,
+            gpu_heap_budget: Some(2 * GIB),
+            gpu_heap_usage: Some(1950 * MIB),
+            ..Default::default()
+        };
+
+        // Normal pressure must not accumulate duration.
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &calm, t0);
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &calm, t0 + Duration::from_millis(200));
+        assert_eq!(state.stats().high_pressure_ms, 0);
+        assert_eq!(state.stats().pressure_transitions, 0);
+
+        // First tight sample stays Normal (enter_samples = 2).
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0 + Duration::from_millis(300));
+        assert_eq!(state.stats().pressure, PressureLevel::Normal);
+        assert_eq!(state.stats().high_pressure_ms, 0);
+
+        // Second tight sample enters High/Critical; transition tick itself adds 0 ms.
+        let d_enter = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0 + Duration::from_millis(400));
+        assert!(d_enter.pressure >= PressureLevel::High);
+        assert_eq!(state.stats().pressure_transitions, 1);
+        assert_eq!(state.stats().high_pressure_ms, 0);
+
+        // Subsequent evaluations while >= High accumulate elapsed duration accurately.
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0 + Duration::from_millis(520));
+        assert_eq!(state.stats().high_pressure_ms, 120);
+
+        // Calm samples accumulate until exit_samples = 4 drops back to Normal.
+        for i in 1..=3 {
+            let _ = state.evaluate_at(&p, ProfileMode::Auto, &calm, t0 + Duration::from_millis(520 + 100 * i));
+            assert!(state.stats().pressure >= PressureLevel::High);
+        }
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &calm, t0 + Duration::from_millis(920));
+        assert_eq!(state.stats().pressure, PressureLevel::Normal);
+        assert_eq!(state.stats().pressure_transitions, 2);
+        assert_eq!(state.stats().high_pressure_ms, 520);
+
+        // Further Normal samples must stop accumulating high_pressure_ms.
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &calm, t0 + Duration::from_millis(1200));
+        assert_eq!(state.stats().high_pressure_ms, 520);
+    }
+
+    #[test]
+    fn runtime_no_duration_while_elevated() {
+        use std::time::Duration;
+        let p = deck_16gb();
+        let mut state = RuntimeState::default();
+        let t0 = Instant::now();
+        let margin = p.base_safety_margin_bytes();
+        let elevated = MemorySnapshot {
+            physical_total: 16 * GIB,
+            // usable_ceiling = host_available - margin, put it at 3/4 of margin => Elevated (< margin, >= margin/2).
+            host_available: margin + (margin * 3) / 4,
+            ..Default::default()
+        };
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &elevated, t0);
+        let d = state.evaluate_at(&p, ProfileMode::Auto, &elevated, t0 + Duration::from_millis(100));
+        assert_eq!(d.pressure, PressureLevel::Elevated);
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &elevated, t0 + Duration::from_millis(350));
+        assert_eq!(state.stats().high_pressure_ms, 0);
+        assert_eq!(state.stats().pressure_transitions, 1);
+    }
+
+    #[test]
+    fn runtime_trim_and_decoded_chunk_storage_accounting() {
+        let mut state = RuntimeState::default();
+
+        // Inactive (diagnostics & coordinator both off) must be strict no-ops.
+        state.record_trim_request(false);
+        state.record_decoded_chunk_storage(64 * MIB, 128 * MIB, false);
+        assert_eq!(state.stats().trim_requests, 0);
+        assert_eq!(state.stats().decoded_chunk_storage_reclaimed_bytes, 0);
+        assert_eq!(state.stats().decoded_chunk_storage_retained_bytes, 0);
+
+        // Active accumulates trim requests & reclaimed bytes; retained reflects latest pass.
+        state.record_trim_request(true);
+        state.record_trim_request(true);
+        state.record_decoded_chunk_storage(32 * MIB, 96 * MIB, true);
+        state.record_decoded_chunk_storage(16 * MIB, 80 * MIB, true);
+
+        let stats = state.stats();
+        assert_eq!(stats.trim_requests, 2);
+        assert_eq!(stats.decoded_chunk_storage_reclaimed_bytes, 48 * MIB);
+        assert_eq!(stats.decoded_chunk_storage_retained_bytes, 80 * MIB);
+    }
+
+    #[test]
+    fn runtime_respects_profile_mode_off_on_non_tight_hardware() {
+        use std::time::Duration;
+        let pc = desktop_32gb();
+        let mut state = RuntimeState::default();
+        let t0 = Instant::now();
+        let tight = MemorySnapshot {
+            physical_total: 32 * GIB,
+            host_available: 128 * MIB,
+            gpu_heap_budget: Some(4 * GIB),
+            gpu_heap_usage: Some(3900 * MIB),
+            ..Default::default()
+        };
+        // Non-tight non-APU stays Normal under ProfileMode::Off even with tight snapshot.
+        let _ = state.evaluate_at(&pc, ProfileMode::Off, &tight, t0);
+        let d_off = state.evaluate_at(&pc, ProfileMode::Off, &tight, t0 + Duration::from_millis(100));
+        assert_eq!(d_off.pressure, PressureLevel::Normal);
+        assert_eq!(state.stats().pressure_transitions, 0);
+        assert_eq!(state.stats().high_pressure_ms, 0);
+
+        // Same hardware forced into Deck bundle escalates under the same tight snapshot.
+        let _ = state.evaluate_at(&pc, ProfileMode::Deck, &tight, t0 + Duration::from_millis(200));
+        let d_on = state.evaluate_at(&pc, ProfileMode::Deck, &tight, t0 + Duration::from_millis(300));
+        assert!(d_on.pressure >= PressureLevel::High);
+        assert_eq!(state.stats().pressure_transitions, 1);
+    }
+
+    #[test]
+    fn runtime_ignores_repeated_snapshots_within_50ms_window() {
+        use std::time::Duration;
+        let p = deck_16gb();
+        let mut state = RuntimeState::default();
+        let t0 = Instant::now();
+        let tight = MemorySnapshot {
+            physical_total: 16 * GIB,
+            host_available: 128 * MIB,
+            gpu_heap_budget: Some(2 * GIB),
+            gpu_heap_usage: Some(1950 * MIB),
+            ..Default::default()
+        };
+        let d0 = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0);
+        assert_eq!(d0.pressure, PressureLevel::Normal);
+
+        // Repeated calls < 50 ms later must return cached decision without advancing hysteresis.
+        let d1 = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0 + Duration::from_millis(10));
+        let d2 = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0 + Duration::from_millis(49));
+        assert_eq!(d1, d0);
+        assert_eq!(d2, d0);
+        assert_eq!(state.stats().pressure, PressureLevel::Normal);
+        assert_eq!(state.stats().pressure_transitions, 0);
+
+        // At 50 ms the second sample evaluates and escalates.
+        let d3 = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0 + Duration::from_millis(50));
+        assert!(d3.pressure >= PressureLevel::High);
+        assert_eq!(state.stats().pressure_transitions, 1);
+
+        // Repeated calls inside the next 50 ms window must not accumulate high_pressure_ms.
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0 + Duration::from_millis(80));
+        assert_eq!(state.stats().high_pressure_ms, 0);
+
+        // At +50 ms from transition tick, exactly 50 ms is accumulated.
+        let _ = state.evaluate_at(&p, ProfileMode::Auto, &tight, t0 + Duration::from_millis(100));
+        assert_eq!(state.stats().high_pressure_ms, 50);
     }
 
     #[test]

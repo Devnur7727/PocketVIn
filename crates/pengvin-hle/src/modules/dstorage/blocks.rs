@@ -417,7 +417,7 @@ pub(super) fn trim_decoded(free: usize) {
         drop(dropped);
     }
     if track {
-        pengvin_apu::record_decoded_cache(reclaimed, retained);
+        pengvin_apu::record_decoded_chunk_storage(reclaimed, retained);
     }
 }
 

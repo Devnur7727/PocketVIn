@@ -711,6 +711,7 @@ pub(crate) fn tell(when: &str) {
 #[derive(Default)]
 struct FeedDiag {
     since: Option<Instant>,
+    last_coord: pengvin_apu::CoordinatorStats,
     flushes: u64,
     planned_work_pages: u64,
     handled_pages: u64,
@@ -761,9 +762,18 @@ fn diag_record(
     d.stage_copy_ns = d.stage_copy_ns.saturating_add(stage_copy_ns);
     d.send_ns = d.send_ns.saturating_add(send_ns);
     d.shadow_keep_ns = d.shadow_keep_ns.saturating_add(shadow_keep_ns);
-    if now.duration_since(since) >= Duration::from_secs(5) {
+    let elapsed = now.duration_since(since);
+    if elapsed >= Duration::from_secs(5) {
         let coord = pengvin_apu::coordinator_stats();
+        let prev = d.last_coord;
+        let transitions_5s = coord.pressure_transitions.saturating_sub(prev.pressure_transitions);
+        let trim_requests_5s = coord.trim_requests.saturating_sub(prev.trim_requests);
+        let high_pressure_ms_5s = coord.high_pressure_ms.saturating_sub(prev.high_pressure_ms);
+        let decoded_reclaimed_5s = coord
+            .decoded_chunk_storage_reclaimed_bytes
+            .saturating_sub(prev.decoded_chunk_storage_reclaimed_bytes);
         tracing::info!(
+            window_ms = elapsed.as_millis() as u64,
             flushes = d.flushes,
             planned_work_pages = d.planned_work_pages,
             handled_pages = d.handled_pages,
@@ -778,15 +788,20 @@ fn diag_record(
             send_ms = format_args!("{:.2}", d.send_ns as f64 / 1e6),
             shadow_keep_ms = format_args!("{:.2}", d.shadow_keep_ns as f64 / 1e6),
             pressure = ?coord.pressure,
-            pressure_transitions = coord.pressure_transitions,
-            trim_requests = coord.trim_requests,
-            high_pressure_ms = coord.high_pressure_ms,
-            decoded_reclaimed_mib = coord.decoded_reclaimed_bytes >> 20,
-            decoded_retained_mib = coord.decoded_retained_bytes >> 20,
-            "pocketvin feed + coordinator diagnostics (5s window)"
+            pressure_transitions_5s = transitions_5s,
+            trim_requests_5s = trim_requests_5s,
+            high_pressure_ms_5s = high_pressure_ms_5s,
+            decoded_chunk_storage_reclaimed_mib_5s = decoded_reclaimed_5s >> 20,
+            pressure_transitions_total = coord.pressure_transitions,
+            trim_requests_total = coord.trim_requests,
+            high_pressure_ms_total = coord.high_pressure_ms,
+            decoded_chunk_storage_reclaimed_mib_total = coord.decoded_chunk_storage_reclaimed_bytes >> 20,
+            decoded_chunk_storage_retained_mib = coord.decoded_chunk_storage_retained_bytes >> 20,
+            "pocketvin feed + coordinator diagnostics (5s interval + cumulative totals)"
         );
         *d = FeedDiag {
             since: Some(now),
+            last_coord: coord,
             ..FeedDiag::default()
         };
     }

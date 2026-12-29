@@ -15,6 +15,7 @@
 | [CPU_SCHEDULING_AND_PACING.md](CPU_SCHEDULING_AND_PACING.md) | `topology.rs`, `work_pool.rs`, `spin_fixes.rs`, `async_job_pool.rs`, `job_workers.rs`, `fence_polls.rs`, `queue/sender.rs`, `pacing.rs`, `dstorage.rs::WORKERS`, `pengvin-apu` |
 | [GPU_SHADERS_AND_REPLAY.md](GPU_SHADERS_AND_REPLAY.md) | `d3d12x/{backend,barriers,compiler,lean,object_store}.rs`, `list/work/replay.rs`, complete **48-shader RDNA 2/3 matrix**, `tests/unchanged/`, AMD-relevant `pengvin_core::switch!` table |
 | [STREAMING_AND_DSTORAGE.md](STREAMING_AND_DSTORAGE.md) | `dstorage.rs` + all 11 submodules, `pool_sizes.rs`, `mips/` (17 files), `keeps()` bitmask, `PENGVIN_STREAM_TELL` telemetry |
+| [DIAGNOSTICS.md](DIAGNOSTICS.md) | `POCKETVIN_DIAGNOSTICS=1` reference: interval vs cumulative vs gauge fields, units, `decoded_chunk_storage_*` precision, sampling caveats |
 
 ---
 
