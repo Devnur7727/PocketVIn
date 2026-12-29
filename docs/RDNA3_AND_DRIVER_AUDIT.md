@@ -24,8 +24,8 @@ Verified directly against `crates/pengvin-gpu/src/d3d12x/native/registry.rs`, `p
 - `foliage` + `animated_foliage` (`_gfx103` / shared `Rdna3`/`Rdna4`)
 
 ### Missing on `Rdna3` (15 entries — top GPU speedup backlog for Z1E)
-1. `primary_shade_gfx103` *(highest priority — primary deferred shading pass)*
-2. `irradiance_cache_shade_gfx103` *(high — GI shading)*
+1. `primary_shade_gfx103` *(highest priority — primary deferred shading pass; **`primary_shade.comp` already has `#ifdef PENGVIN_GFX11` branches at lines 2, 92, 135, 159, 242 — just not registered for `Rdna3` in `registry.rs:1869–1882`!**)*
+2. `irradiance_cache_shade_gfx103` *(high — GI shading; **`irradiance_cache_shade_verify.comp` also already has `#ifdef PENGVIN_GFX11` branches at lines 116, 160, 184, 285, 295, 3876, 3891!**)*
 3. `screen_probes_gfx103` *(high — lighting probes)*
 4. `probe_shadow_gfx103` *(high — probe shadows)*
 5. `deferred_textured_alpha_clip_mesh` + `deferred_textured_alpha_clip_pixel`
