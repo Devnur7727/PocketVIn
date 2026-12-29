@@ -1,0 +1,66 @@
+name: PocketVIn Check
+
+on:
+  push:
+    branches: [handheld/core-engine]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "crates/pengvin-apu/**"
+      - "crates/pengvin-linux/**"
+      - "crates/pengvin-game/**"
+      - "crates/pengvin-vk/**"
+      - "crates/pengvin-gpu/**"
+      - "crates/pengvin-hle/**"
+      - ".github/workflows/pocketvin-check.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: pocketvin-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  apu-tests-and-check:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (Steam Deck path)
+            os: ubuntu-latest
+          - name: Windows (ROG Ally Z1E path)
+            os: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libpulse-dev libfontconfig1-dev \
+            libx11-dev libxkbcommon-dev libwayland-dev libpipewire-0.3-dev \
+            vulkan-headers libvulkan-dev glslang-tools cmake ninja-build
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pocketvin-${{ runner.os }}
+
+      - name: Run pengvin-apu unit tests
+        run: cargo test -p pengvin-apu
+
+      - name: Check modified core engine crates
+        run: |
+          cargo check -p pengvin-apu -p pengvin-linux -p pengvin-game -p pengvin-vk -p pengvin-gpu -p pengvin-hle
