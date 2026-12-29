@@ -43,6 +43,11 @@ struct RuntimeState {
     coordinator: MemoryCoordinator,
     last_decision: Option<MemoryDecision>,
     last_eval: Option<Instant>,
+    pressure_transitions: u64,
+    trim_requests: u64,
+    high_pressure_ms: u64,
+    decoded_reclaimed_bytes: u64,
+    decoded_retained_bytes: u64,
 }
 
 impl Default for RuntimeState {
@@ -51,8 +56,24 @@ impl Default for RuntimeState {
             coordinator: MemoryCoordinator::default(),
             last_decision: None,
             last_eval: None,
+            pressure_transitions: 0,
+            trim_requests: 0,
+            high_pressure_ms: 0,
+            decoded_reclaimed_bytes: 0,
+            decoded_retained_bytes: 0,
         }
     }
+}
+
+/// Aggregated UMA coordinator telemetry snapshot (populated while `POCKETVIN_DIAGNOSTICS=1` or active).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CoordinatorStats {
+    pub pressure: PressureLevel,
+    pub pressure_transitions: u64,
+    pub trim_requests: u64,
+    pub high_pressure_ms: u64,
+    pub decoded_reclaimed_bytes: u64,
+    pub decoded_retained_bytes: u64,
 }
 
 static RUNTIME: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
@@ -147,10 +168,53 @@ pub fn update_memory_snapshot(snap: MemorySnapshot) -> MemoryDecision {
     {
         return prev;
     }
+    let prev_pressure = state.coordinator.pressure();
+    if let Some(last) = state.last_eval
+        && prev_pressure >= PressureLevel::High
+    {
+        state.high_pressure_ms = state
+            .high_pressure_ms
+            .saturating_add(now.duration_since(last).as_millis() as u64);
+    }
     let decision = state.coordinator.evaluate(&profile, mode, &snap);
+    if decision.pressure != prev_pressure {
+        state.pressure_transitions = state.pressure_transitions.saturating_add(1);
+    }
     state.last_decision = Some(decision);
     state.last_eval = Some(now);
     decision
+}
+
+/// Record a coordinator-triggered heap trim request (no-op unless diagnostics or coordinator is active).
+pub fn record_trim_request() {
+    if !diagnostics_enabled() && !uma_coordinator_enabled() {
+        return;
+    }
+    let mut state = runtime().lock().unwrap_or_else(|e| e.into_inner());
+    state.trim_requests = state.trim_requests.saturating_add(1);
+}
+
+/// Record decoded-cache bytes reclaimed and retained after a trim pass.
+pub fn record_decoded_cache(reclaimed_bytes: u64, retained_bytes: u64) {
+    if !diagnostics_enabled() && !uma_coordinator_enabled() {
+        return;
+    }
+    let mut state = runtime().lock().unwrap_or_else(|e| e.into_inner());
+    state.decoded_reclaimed_bytes = state.decoded_reclaimed_bytes.saturating_add(reclaimed_bytes);
+    state.decoded_retained_bytes = retained_bytes;
+}
+
+/// Snapshot coordinator statistics without changing policy state.
+pub fn coordinator_stats() -> CoordinatorStats {
+    let state = runtime().lock().unwrap_or_else(|e| e.into_inner());
+    CoordinatorStats {
+        pressure: state.coordinator.pressure(),
+        pressure_transitions: state.pressure_transitions,
+        trim_requests: state.trim_requests,
+        high_pressure_ms: state.high_pressure_ms,
+        decoded_reclaimed_bytes: state.decoded_reclaimed_bytes,
+        decoded_retained_bytes: state.decoded_retained_bytes,
+    }
 }
 
 /// Read the latest cached [`MemoryDecision`] without re-evaluating or allocating.
@@ -405,6 +469,41 @@ mod tests {
         let first = update_memory_snapshot(snap);
         let second = last_memory_decision().expect("decision cached");
         assert_eq!(first, second);
+        assert!(!diagnostics_enabled());
+        let stats = coordinator_stats();
+        assert_eq!(stats.pressure, PressureLevel::Normal);
+    }
+
+    #[test]
+    fn coordinator_tracks_transitions_without_jitter() {
+        let p = deck_16gb();
+        let mut coord = MemoryCoordinator::new(2, 3);
+        let mut transitions = 0u64;
+        let calm = MemorySnapshot {
+            physical_total: 16 * GIB,
+            host_available: 6 * GIB,
+            ..Default::default()
+        };
+        let tight = MemorySnapshot {
+            physical_total: 16 * GIB,
+            host_available: 128 * MIB,
+            gpu_heap_budget: Some(2 * GIB),
+            gpu_heap_usage: Some(1950 * MIB),
+            ..Default::default()
+        };
+        let prev = coord.pressure();
+        let d1 = coord.evaluate(&p, ProfileMode::Auto, &tight);
+        if d1.pressure != prev {
+            transitions += 1;
+        }
+        assert_eq!(transitions, 0, "single tight sample must not transition");
+        let d2 = coord.evaluate(&p, ProfileMode::Auto, &tight);
+        if d2.pressure != prev {
+            transitions += 1;
+        }
+        assert_eq!(transitions, 1, "second tight sample should transition");
+        let _ = coord.evaluate(&p, ProfileMode::Auto, &calm);
+        assert!(coord.pressure() >= PressureLevel::High);
     }
 
     #[test]

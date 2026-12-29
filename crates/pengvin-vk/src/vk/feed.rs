@@ -712,13 +712,14 @@ pub(crate) fn tell(when: &str) {
 struct FeedDiag {
     since: Option<Instant>,
     flushes: u64,
-    pages_scanned: u64,
-    dirty_pages: u64,
+    planned_work_pages: u64,
+    handled_pages: u64,
     compared_pages: u64,
     whole_pages: u64,
     bytes_copied: u64,
     copies_sent: u64,
-    shadow_ops: u64,
+    changed_shadow_entries: u64,
+    zero_shadow_entries: u64,
     scan_ns: u64,
     stage_copy_ns: u64,
     send_ns: u64,
@@ -727,13 +728,14 @@ struct FeedDiag {
 
 #[allow(clippy::too_many_arguments)]
 fn diag_record(
-    pages_scanned: u64,
-    dirty_pages: u64,
+    planned_work_pages: u64,
+    handled_pages: u64,
     compared_pages: u64,
     whole_pages: u64,
     bytes_copied: u64,
     copies_sent: u64,
-    shadow_ops: u64,
+    changed_shadow_entries: u64,
+    zero_shadow_entries: u64,
     scan_ns: u64,
     stage_copy_ns: u64,
     send_ns: u64,
@@ -747,32 +749,41 @@ fn diag_record(
     let now = Instant::now();
     let since = *d.since.get_or_insert(now);
     d.flushes = d.flushes.saturating_add(1);
-    d.pages_scanned = d.pages_scanned.saturating_add(pages_scanned);
-    d.dirty_pages = d.dirty_pages.saturating_add(dirty_pages);
+    d.planned_work_pages = d.planned_work_pages.saturating_add(planned_work_pages);
+    d.handled_pages = d.handled_pages.saturating_add(handled_pages);
     d.compared_pages = d.compared_pages.saturating_add(compared_pages);
     d.whole_pages = d.whole_pages.saturating_add(whole_pages);
     d.bytes_copied = d.bytes_copied.saturating_add(bytes_copied);
     d.copies_sent = d.copies_sent.saturating_add(copies_sent);
-    d.shadow_ops = d.shadow_ops.saturating_add(shadow_ops);
+    d.changed_shadow_entries = d.changed_shadow_entries.saturating_add(changed_shadow_entries);
+    d.zero_shadow_entries = d.zero_shadow_entries.saturating_add(zero_shadow_entries);
     d.scan_ns = d.scan_ns.saturating_add(scan_ns);
     d.stage_copy_ns = d.stage_copy_ns.saturating_add(stage_copy_ns);
     d.send_ns = d.send_ns.saturating_add(send_ns);
     d.shadow_keep_ns = d.shadow_keep_ns.saturating_add(shadow_keep_ns);
     if now.duration_since(since) >= Duration::from_secs(5) {
+        let coord = pengvin_apu::coordinator_stats();
         tracing::info!(
             flushes = d.flushes,
-            pages_scanned = d.pages_scanned,
-            dirty_pages = d.dirty_pages,
+            planned_work_pages = d.planned_work_pages,
+            handled_pages = d.handled_pages,
             compared_pages = d.compared_pages,
             whole_pages = d.whole_pages,
             bytes_copied = d.bytes_copied,
             copies_sent = d.copies_sent,
-            shadow_ops = d.shadow_ops,
+            changed_shadow_entries = d.changed_shadow_entries,
+            zero_shadow_entries = d.zero_shadow_entries,
             scan_ms = format_args!("{:.2}", d.scan_ns as f64 / 1e6),
             stage_copy_ms = format_args!("{:.2}", d.stage_copy_ns as f64 / 1e6),
             send_ms = format_args!("{:.2}", d.send_ns as f64 / 1e6),
             shadow_keep_ms = format_args!("{:.2}", d.shadow_keep_ns as f64 / 1e6),
-            "pocketvin feed diagnostics (5s window)"
+            pressure = ?coord.pressure,
+            pressure_transitions = coord.pressure_transitions,
+            trim_requests = coord.trim_requests,
+            high_pressure_ms = coord.high_pressure_ms,
+            decoded_reclaimed_mib = coord.decoded_reclaimed_bytes >> 20,
+            decoded_retained_mib = coord.decoded_retained_bytes >> 20,
+            "pocketvin feed + coordinator diagnostics (5s window)"
         );
         *d = FeedDiag {
             since: Some(now),
@@ -3549,7 +3560,8 @@ impl<C: Copies, W: Watch> Feed<C, W> {
         let mut stage_copy_ns = 0u64;
         let mut send_ns = 0u64;
         let mut shadow_keep_ns = 0u64;
-        let mut shadow_ops = 0u64;
+        let mut changed_shadow_entries = 0u64;
+        let mut zero_shadow_entries = 0u64;
         parts::part("work");
         let budget = copies.budget();
         let mut waits: Vec<(VkSemaphore, u64)> = Vec::new();
@@ -3652,9 +3664,10 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                 }
                 parts::part("send");
                 if diag {
-                    shadow_ops = shadow_ops
-                        .saturating_add(batch.shadows.len() as u64)
-                        .saturating_add(batch.zero_shadows.len() as u64);
+                    changed_shadow_entries =
+                        changed_shadow_entries.saturating_add(batch.shadows.len() as u64);
+                    zero_shadow_entries =
+                        zero_shadow_entries.saturating_add(batch.zero_shadows.len() as u64);
                 }
                 let keep_t0 = diag.then(Instant::now);
                 let _keeping = pengvin_probe::span!("feed: a batch's pages are kept as sent");
@@ -3692,19 +3705,20 @@ impl<C: Copies, W: Watch> Feed<C, W> {
             pages.say(before, shown);
         }
         if diag {
-            let pages_scanned = planned.work.len() as u64;
+            let planned_work_pages = planned.work.len() as u64;
             let compared = pages.counts.compared.saturating_sub(before.compared);
             let whole = pages.counts.whole.saturating_sub(before.whole);
             let bytes_copied = pages.counts.bytes.saturating_sub(before.bytes);
             let copies_sent = pages.counts.copies.saturating_sub(before.copies);
             diag_record(
-                pages_scanned,
+                planned_work_pages,
                 compared.saturating_add(whole),
                 compared,
                 whole,
                 bytes_copied,
                 copies_sent,
-                shadow_ops,
+                changed_shadow_entries,
+                zero_shadow_entries,
                 scan_ns,
                 stage_copy_ns,
                 send_ns,

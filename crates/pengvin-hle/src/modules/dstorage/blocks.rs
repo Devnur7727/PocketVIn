@@ -397,12 +397,27 @@ pub(super) fn trim_decoded(free: usize) {
     };
     let limit = decoded_limit(free);
     DECODED_LIMIT.store(limit, Ordering::Relaxed);
+    let track = pengvin_apu::diagnostics_enabled() || pengvin_apu::uma_coordinator_enabled();
+    let mut reclaimed = 0u64;
+    let mut retained = 0u64;
     for shard in shards {
-        let dropped = shard
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .shrink_to(limit);
+        let mut s = shard.write().unwrap_or_else(|e| e.into_inner());
+        let before = if track {
+            (s.chunks.len() * s.chunk_bytes) as u64
+        } else {
+            0
+        };
+        let dropped = s.shrink_to(limit);
+        if track {
+            let after = (s.chunks.len() * s.chunk_bytes) as u64;
+            reclaimed = reclaimed.saturating_add(before.saturating_sub(after));
+            retained = retained.saturating_add(after);
+        }
+        drop(s);
         drop(dropped);
+    }
+    if track {
+        pengvin_apu::record_decoded_cache(reclaimed, retained);
     }
 }
 
