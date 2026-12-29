@@ -525,7 +525,7 @@ pub(crate) fn heavy_permits_for_ram(ram_bytes: Option<u64>, max_workers: usize) 
 
 pub(crate) fn heavy_permits(memory_fallback: Option<u64>, max_workers: usize) -> usize {
     let permits = heavy_permits_for_ram(host_memory_bytes().or(memory_fallback), max_workers);
-    if pengvin_apu::apu_active() { permits.min(1) } else { permits }
+    if pengvin_apu::compiler_permit_cap_enabled() { permits.min(1) } else { permits }
 }
 
 fn heavy_permits_for_budget(budget: u64, build_bytes: u64, max_workers: usize) -> usize {

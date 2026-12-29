@@ -1492,7 +1492,35 @@ impl Host {
             _ => None,
         };
         let mut provider_facts = ProviderFacts::resolve(unified, title_memory);
-        pengvin_apu::register_detected_apu(properties.device_type == ash::vk::PhysicalDeviceType::INTEGRATED_GPU);
+        {
+            let (topo, placement) = pengvin_linux::cpu::host();
+            let all_cpus = placement.all();
+            let logical = all_cpus.len() as u16;
+            let physical = topo.cores_in(&all_cpus) as u16;
+            let is_amd = properties.vendor_id == MenuFacts::VENDOR_AMD;
+            let generation = match if is_amd { MenuFacts::rdna(properties.device_id) } else { Rdna::None } {
+                Rdna::Rdna2 => pengvin_apu::ApuGeneration::Rdna2,
+                Rdna::Rdna3 => pengvin_apu::ApuGeneration::Rdna3,
+                Rdna::Rdna4 => pengvin_apu::ApuGeneration::Rdna4,
+                Rdna::None => pengvin_apu::ApuGeneration::Unknown,
+            };
+            let is_integrated = properties.device_type == ash::vk::PhysicalDeviceType::INTEGRATED_GPU;
+            pengvin_apu::init_profile(
+                pengvin_apu::HardwareProfile {
+                    platform: pengvin_apu::Platform::current(),
+                    generation,
+                    logical_cpus: logical,
+                    physical_cores: physical,
+                    l3_domains: topo.l3.len().min(u8::MAX as usize) as u8,
+                    smt: logical > physical,
+                    total_ram_bytes: pengvin_linux::mem::total() as u64,
+                    ram_available_bytes: pengvin_linux::mem::available() as u64,
+                    unified_memory: is_integrated,
+                    memory_budget_supported: ctx.extensions.memory_budget,
+                },
+                is_amd,
+            );
+        }
         let address_mode = match provider {
             Ok(super::provider::Provider::Arena(_)) => {
                 provider_facts.shows_device_memory = false;

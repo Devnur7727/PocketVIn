@@ -54,7 +54,7 @@ fn plain_reserve(total: u64) -> u64 {
     if total == 0 {
         return 0;
     }
-    if total < 15 * GIB && (SLIM_RESERVE.on() || pengvin_apu::small_block_reserve_default()) {
+    if total < 15 * GIB && (SLIM_RESERVE.on() || pengvin_apu::slim_reserve_enabled()) {
         return (total / 12).max(512 * MIB);
     }
     let least = if total >= 15 * GIB {
@@ -84,6 +84,22 @@ impl BudgetSample {
     }
 
     pub fn vram_low(self) -> bool {
+        let decision = if pengvin_apu::should_sample_memory() {
+            Some(pengvin_apu::update_memory_snapshot(pengvin_apu::MemorySnapshot {
+                physical_total: pengvin_linux::mem::total() as u64,
+                host_available: pengvin_linux::mem::available() as u64,
+                gpu_heap_budget: (self.vram_total > 0).then_some(self.vram_total),
+                gpu_heap_usage: (self.vram_total > 0).then_some(self.vram_used),
+                ..Default::default()
+            }))
+        } else {
+            pengvin_apu::last_memory_decision()
+        };
+        if pengvin_apu::uma_coordinator_enabled()
+            && decision.is_some_and(|d| d.pressure >= pengvin_apu::PressureLevel::High)
+        {
+            return true;
+        }
         self.card_free(u64::MAX) < reserve(self.vram_total)
     }
 

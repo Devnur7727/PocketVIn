@@ -117,7 +117,7 @@ impl Plan {
     fn share_one_cache(&mut self, host: &cpu::Topology, placement: &Placement) {
         const LEAST_DESKTOP_WIN: usize = 12;
         let all = placement.all();
-        let apu = pengvin_apu::apu_active();
+        let apu = pengvin_apu::topology_share_cache_enabled();
         let eligible = apu || (cfg!(windows) && all.len() >= LEAST_DESKTOP_WIN);
         if self.affinity != Affinity::Split
             || self.sim_workers.is_some()

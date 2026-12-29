@@ -7,18 +7,18 @@ use std::time::{Duration, Instant};
 const MIB: usize = 1 << 20;
 pub(super) const REFRESH: Duration = Duration::from_secs(1);
 
-/// Reserve floor scaled to total system RAM and APU profile (replaces fixed 3 GiB on 16 GB devices).
+/// Reserve floor scaled to total system RAM and APU profile (when `POCKETVIN_DSTORAGE_TUNING=1` or bundle).
 pub(super) fn reserve_bytes() -> usize {
     pengvin_apu::memory::dstorage_reserve_bytes(
         pengvin_linux::mem::total() as u64,
-        pengvin_apu::apu_active(),
+        pengvin_apu::dstorage_tuning_enabled(),
     ) as usize
 }
 
 fn file_cache_floor_bytes() -> usize {
     pengvin_apu::memory::dstorage_file_cache_floor_bytes(
         pengvin_linux::mem::total() as u64,
-        pengvin_apu::apu_active(),
+        pengvin_apu::dstorage_tuning_enabled(),
     ) as usize
 }
 
@@ -39,7 +39,7 @@ fn keeps(which: u8) -> bool {
     static ON: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| {
         std::env::var("PENGVIN_TEST_KEEPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| {
             let (topology, placement) = pengvin_linux::cpu::host();
-            if pengvin_apu::apu_active() || (cfg!(windows) && topology.cores_in(&placement.all()) > 6) { 4 } else { 15 }
+            if pengvin_apu::dstorage_tuning_enabled() || (cfg!(windows) && topology.cores_in(&placement.all()) > 6) { 4 } else { 15 }
         })
     });
     *ON & which != 0

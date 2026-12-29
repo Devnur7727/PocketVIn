@@ -21,7 +21,7 @@ pengvin_core::switch!(ON_DEMAND = "dev.gpu.start_heaps_on_demand", Nvk, Launch,
     "The title's three start heaps take RAM only where something is placed, not all they reserve.");
 
 pub fn on_demand() -> bool {
-    ON_DEMAND.on() || pengvin_apu::start_heaps_on_demand_default()
+    ON_DEMAND.on() || pengvin_apu::start_heaps_on_demand_enabled()
 }
 
 const PIECE: usize = 2 << 20;

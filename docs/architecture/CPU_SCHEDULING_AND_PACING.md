@@ -26,8 +26,12 @@ Handheld AMD APUs run CPU and iGPU inside **one shared wattage envelope** (Steam
 
 ## 3. DirectStorage Worker Pool (`crates/pengvin-hle/src/modules/dstorage.rs`)
 
-- **Audit discovery (NOT modified yet):** `dstorage.rs:39` hard-codes `const WORKERS: usize = 8;` (`WORKER_NICE = 10` for burst workers; worker 0 stays at default nice for forward progress).
-- On a 4C/8T Steam Deck, 8 decompression workers can compete heavily during rapid streaming bursts. Candidate for a future adaptive worker-budget integration via `pengvin_apu::compute_worker_budget`.
+- `dstorage.rs:39` defines `const WORKERS: usize = 8;` (`WORKER_NICE = 10` for burst workers; worker 0 stays at default nice).
+- **Verified call chain (`lines 723–785`):** `DecodeLimit::current()` already scales active decoders by physical cores:
+  - `cores < 6` (4C Steam Deck): `PerLane(cores.div_ceil(2).clamp(2, 8))` = **`2` active decoders**.
+  - `cores == 6`: `Ramping`.
+  - `cores >= 7` (8C Z1E): `Moving` (scales with movement).
+- Do **not** shrink `WORKERS` blindly (`STAGING / WORKERS` at `line 672` and `lane.reads.get(WORKERS - 1)` at `line 1161` depend on it). For A/B testing fewer threads on Z1E shared TDP, use the existing `PENGVIN_DSTORAGE_WORKERS=<n>` env override (`line 779`).
 
 ---
 

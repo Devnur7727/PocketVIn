@@ -925,7 +925,7 @@ pub fn can_pregrow() -> bool {
 }
 
 fn small_reserve_active() -> bool {
-    SMALL_BLOCK_RESERVE.on() || pengvin_apu::small_block_reserve_default()
+    SMALL_BLOCK_RESERVE.on() || pengvin_apu::small_block_reserve_enabled()
 }
 
 pub fn spare_blocks() -> usize {

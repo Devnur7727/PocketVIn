@@ -49,7 +49,7 @@ const CRITICAL_ACQUIRED_CODE: [u8; 7] = [0xC7, 0x46, 0x10, 0x01, 0x00, 0x00, 0x0
 fn critical_spin_stub(base: usize) -> Vec<u8> {
     let mut code = vec![0x85, 0xED, 0x74, 0x00]; // test ebp, ebp; jz exhausted
     let to_exhausted = code.len() - 1;
-    let spin_cap = pengvin_apu::cpu::critical_spin_cap(pengvin_apu::apu_active());
+    let spin_cap = pengvin_apu::cpu::critical_spin_cap(pengvin_apu::spin_tuning_enabled());
     code.push(0xB8); // mov eax, CAP
     code.extend(spin_cap.to_le_bytes());
     code.extend([0x39, 0xC5, 0x0F, 0x47, 0xE8]); // cmp ebp, eax; cmova ebp, eax

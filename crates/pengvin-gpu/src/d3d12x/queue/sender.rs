@@ -100,7 +100,7 @@ fn move_on() {
 }
 
 fn linger_ticks() -> (u32, u32, u32) {
-    pengvin_apu::cpu::sender_linger_ticks(pengvin_apu::apu_active())
+    pengvin_apu::cpu::sender_linger_ticks(pengvin_apu::sender_tuning_enabled())
 }
 
 pub(super) fn hand_and_present(key: usize, lane: usize, pending: SmallVec<[Pending; 1]>) -> u64 {

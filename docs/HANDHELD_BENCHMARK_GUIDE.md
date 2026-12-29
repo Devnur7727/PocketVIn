@@ -17,22 +17,35 @@ Use PocketVIn's built-in harness (`apps/pengvin/src/benchmark/` + `PENGVIN_STREA
 
 ## 3. Recommended A/B Test Matrix (One Flag at a Time)
 
-### Baseline (upstream WingVIn behavior)
+### Baseline (default `POCKETVIN_PROFILE=auto` preserves WingVIn v0.1.19 behavior)
 ```sh
-POCKETVIN_PROFILE=off PENGVIN_STREAM_TELL=1 <launch command>
+PENGVIN_STREAM_TELL=1 <launch command>
 ```
 
-### Default PocketVIn APU Profile
+### Opt-In Handheld Bundle (all bundle-safe tweaks together — test AFTER isolated flags!)
 ```sh
-POCKETVIN_PROFILE=auto PENGVIN_STREAM_TELL=1 <launch command>
+POCKETVIN_PROFILE=deck PENGVIN_STREAM_TELL=1 <launch command>   # or z1e
 ```
-*(Enables compact `APU_UNIFIED` pools, `SMALL_BLOCK_RESERVE`, `start_heaps_on_demand`, RAM-scaled `dstorage` reserve + `keeps=4`, single-L3 `topology`, capped `work_pool`, lower lock spin cap, shorter `pengvin-send` linger, `35 µs` pacing spin tail, and gameplay compile cap.)*
 
-### Individual Opt-In Experiments (test separately!)
-1. **Zero-copy `NO_SHADOW` bindings** (verify visual correctness + stability first!):
-   ```sh
-   POCKETVIN_PROFILE=auto POCKETVIN_NO_SHADOW=1 <launch command>
-   ```
+### Individual Opt-In Flags (test ONE flag at a time!)
+- `POCKETVIN_APU_UNIFIED_POOLS=1` — compact `16 MiB` unified pool / `32–64 MiB` spare (`host.rs`)
+- `POCKETVIN_SMALL_BLOCK_RESERVE=1` — 8 spare blocks instead of 32 (`pager_vram.rs`)
+- `POCKETVIN_SLIM_RESERVE=1` — slim reserve on `< 15 GiB` (`residency.rs`)
+- `POCKETVIN_START_HEAPS_ON_DEMAND=1` — 2 MiB demand-commit for 3 start heaps (`start_heaps.rs`)
+- `POCKETVIN_DSTORAGE_TUNING=1` — RAM-scaled `dstorage` reserve/floor + `keeps=4` (`dstorage/blocks.rs`)
+- `POCKETVIN_UMA_COORDINATOR=1` — activate `MemoryCoordinator` high-pressure signal in `residency.rs`
+- `POCKETVIN_TOPOLOGY_SHARE_CACHE=1` — cross-platform single-L3 `share_one_cache` (`topology.rs`)
+- `POCKETVIN_WORK_POOL_TUNING=1` — cap `work_pool` workers & finish spins (`work_pool.rs`)
+- `POCKETVIN_SPIN_TUNING=1` (or `POCKETVIN_CRITICAL_SPIN_CAP=64`) — lower lock spin cap (`spin_fixes.rs`)
+- `POCKETVIN_SENDER_TUNING=1` — shorter `pengvin-send` linger ticks (`queue/sender.rs`)
+- `POCKETVIN_PACING_TUNING=1` (or `POCKETVIN_SPIN_TAIL_NS=0`) — shorter pacing spin tail (`pacing.rs`)
+- `POCKETVIN_COMPILER_PERMIT_CAP=1` — cap `heavy_permits()` to `1` during gameplay (`compiler.rs`)
+
+### Always-Opt-In High-Risk Experiments (Mode A/B/C for shadow path)
+1. **Zero-copy `NO_SHADOW` (Mode B — driver-side only; Rust `feed/` still tracks shadows!):**
+   - Mode A (baseline): unset
+   - Mode B (driver `no_smem` only): `POCKETVIN_NO_SHADOW=1`
+   - Mode C (Rust bypass): **not implemented yet** — requires full visibility/readback proof first.
 2. **`HOST_CACHED` spill preference** (helps CPU-read LPDDR5 buffers on APUs):
    ```sh
    POCKETVIN_PROFILE=auto POCKETVIN_HOST_CACHED_SPILL=1 <launch command>

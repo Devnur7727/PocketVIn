@@ -73,7 +73,7 @@ impl Shared {
     fn finish(&self) {
         // Count the caller while it spins so the last worker only wakes a caller that
         // may park. The acquire observes all workers through the counter's release sequence.
-        let spins = pengvin_apu::cpu::work_pool_finish_spins(pengvin_apu::apu_active());
+        let spins = pengvin_apu::cpu::work_pool_finish_spins(pengvin_apu::work_pool_tuning_enabled());
         for _ in 0..spins {
             if self.remaining.load(Ordering::Acquire) == 1 {
                 return;
@@ -173,7 +173,7 @@ static POOL: LazyLock<WorkPool> = LazyLock::new(|| {
         .map(|n| n.get())
         .unwrap_or(1);
     let threads = logical / 2;
-    let apu = pengvin_apu::apu_active();
+    let apu = pengvin_apu::work_pool_tuning_enabled();
     let cap = pengvin_apu::cpu::work_pool_cap((logical / 2).max(1) as u16, apu).min(MAX_THREADS);
     WorkPool::new(threads.clamp(1, cap))
 });

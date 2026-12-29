@@ -3,6 +3,13 @@
 //! This crate intentionally has **no** dependencies on `pengvin-vk`, `pengvin-gpu`, or platform
 //! driver handles so every higher-level crate can report facts and consume decisions without
 //! introducing dependency cycles.
+//!
+//! # Conservative default policy
+//! Unverified tuning changes remain **OFF** under the default `POCKETVIN_PROFILE=auto` mode so
+//! upstream WingVIn v0.1.19 behavior is preserved as the baseline until each optimization is
+//! verified on real Steam Deck / ROG Ally Z1 Extreme hardware. Enable either:
+//! - a bundle (`POCKETVIN_PROFILE=deck` or `POCKETVIN_PROFILE=z1e`), or
+//! - individual per-feature `POCKETVIN_*` environment switches for isolated A/B tests.
 
 pub mod cpu;
 pub mod memory;
@@ -14,11 +21,45 @@ pub use memory::{MemoryBudget, MemoryCoordinator, MemoryDecision, PressureLevel}
 pub use profile::{ApuGeneration, HardwareProfile, Platform, ProfileMode};
 pub use telemetry::{MemorySnapshot, PowerTelemetry, TelemetrySnapshot, WorkloadState};
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
-static FORCED_APU: AtomicBool = AtomicBool::new(false);
-static DETECTED_APU: OnceLock<bool> = OnceLock::new();
+/// Explicit hardware detection state (replaces an ambiguous `bool` that could silently lock `false`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectionState {
+    /// Vulkan/platform discovery has not initialized the profile yet.
+    Pending,
+    /// Confirmed AMD unified-memory APU (with full capability profile).
+    ConfirmedAmdApu(HardwareProfile),
+    /// Confirmed non-APU / discrete or non-AMD GPU.
+    NonApu(HardwareProfile),
+    /// Detection incomplete or unsupported environment.
+    Unsupported,
+}
+
+static DETECTION: OnceLock<DetectionState> = OnceLock::new();
+
+struct RuntimeState {
+    coordinator: MemoryCoordinator,
+    last_decision: Option<MemoryDecision>,
+    last_eval: Option<Instant>,
+}
+
+impl Default for RuntimeState {
+    fn default() -> Self {
+        Self {
+            coordinator: MemoryCoordinator::default(),
+            last_decision: None,
+            last_eval: None,
+        }
+    }
+}
+
+static RUNTIME: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
+
+fn runtime() -> &'static Mutex<RuntimeState> {
+    RUNTIME.get_or_init(|| Mutex::new(RuntimeState::default()))
+}
 
 /// Active `POCKETVIN_PROFILE` mode, read once on first access.
 pub fn profile_mode() -> ProfileMode {
@@ -26,23 +67,51 @@ pub fn profile_mode() -> ProfileMode {
     *MODE.get_or_init(ProfileMode::from_env)
 }
 
-/// Record whether the primary Vulkan/platform GPU is a unified-memory APU.
-pub fn register_detected_apu(is_apu: bool) {
-    let _ = DETECTED_APU.set(is_apu);
-    if is_apu {
-        FORCED_APU.store(true, Ordering::Relaxed);
+/// Authoritatively initialize the process-wide hardware profile during host/device setup.
+/// Calling this more than once is a harmless no-op so the first verified profile stays immutable.
+pub fn init_profile(profile: HardwareProfile, is_amd: bool) {
+    let state = if is_amd && profile.unified_memory {
+        DetectionState::ConfirmedAmdApu(profile)
+    } else if profile.total_ram_bytes == 0 && profile.logical_cpus == 0 {
+        DetectionState::Unsupported
+    } else {
+        DetectionState::NonApu(profile)
+    };
+    let _ = DETECTION.set(state);
+}
+
+/// Return the current explicit detection state without caching a premature `false`.
+pub fn detection_state() -> DetectionState {
+    DETECTION.get().copied().unwrap_or(DetectionState::Pending)
+}
+
+/// Return the initialized [`HardwareProfile`], if [`init_profile`] has already run.
+pub fn hardware_profile() -> Option<HardwareProfile> {
+    match detection_state() {
+        DetectionState::ConfirmedAmdApu(p) | DetectionState::NonApu(p) => Some(p),
+        DetectionState::Pending | DetectionState::Unsupported => None,
     }
 }
 
-/// True when PocketVIn should apply APU/handheld policies on the current machine.
-pub fn apu_active() -> bool {
-    match profile_mode() {
-        ProfileMode::Off => false,
-        ProfileMode::Deck | ProfileMode::Z1e => true,
-        ProfileMode::Auto => {
-            DETECTED_APU.get().copied().unwrap_or_else(|| FORCED_APU.load(Ordering::Relaxed))
-        }
+/// True only when an explicit handheld bundle (`deck`/`z1e`) was requested OR detection explicitly
+/// confirmed an AMD unified-memory APU (returns `false` while `Pending` without caching it).
+pub fn detected_amd_apu() -> bool {
+    match detection_state() {
+        DetectionState::ConfirmedAmdApu(_) => true,
+        DetectionState::Pending | DetectionState::NonApu(_) | DetectionState::Unsupported => false,
     }
+}
+
+/// True when the user explicitly opted into a handheld bundle (`POCKETVIN_PROFILE=deck|z1e`).
+pub fn bundle_opt_in() -> bool {
+    matches!(profile_mode(), ProfileMode::Deck | ProfileMode::Z1e)
+}
+
+/// Backwards-compatible alias: true only when a handheld bundle (`deck`/`z1e`) is explicitly enabled.
+/// Under default `POCKETVIN_PROFILE=auto`, experimental tuning stays conservative (`false`) until
+/// each knob is individually hardware-verified.
+pub fn apu_active() -> bool {
+    bundle_opt_in()
 }
 
 /// Parse an optional boolean environment toggle (`1/true/on/yes` vs `0/false/off/no`).
@@ -55,33 +124,119 @@ pub fn env_flag(name: &str) -> Option<bool> {
     }
 }
 
-/// Whether `host.rs` should select the compact `APU_UNIFIED` pool policy (on by default for APUs).
-pub fn use_compact_unified_pools() -> bool {
-    env_flag("POCKETVIN_APU_UNIFIED_POOLS").unwrap_or_else(apu_active)
+/// Returns `true` when at least `50 ms` elapsed since the last [`update_memory_snapshot`] call.
+/// Callers can guard expensive OS memory syscalls (`mem::available()`) behind this check.
+pub fn should_sample_memory() -> bool {
+    let state = runtime().lock().unwrap_or_else(|e| e.into_inner());
+    match state.last_eval {
+        Some(last) => last.elapsed().as_millis() >= 50,
+        None => true,
+    }
 }
 
-/// Whether `host.rs` should prefer `HOST_CACHED` spill memory on APUs (opt-in until hardware-verified).
+/// Feed a fresh [`MemorySnapshot`] into the single process-wide [`MemoryCoordinator`].
+/// Re-evaluates at most once per `50 ms` interval so subsystems share one immutable decision
+/// with hysteresis instead of oscillating or re-querying independently.
+pub fn update_memory_snapshot(snap: MemorySnapshot) -> MemoryDecision {
+    let profile = hardware_profile().unwrap_or_default();
+    let mode = profile_mode();
+    let now = Instant::now();
+    let mut state = runtime().lock().unwrap_or_else(|e| e.into_inner());
+    if let (Some(prev), Some(last)) = (state.last_decision, state.last_eval)
+        && now.duration_since(last).as_millis() < 50
+    {
+        return prev;
+    }
+    let decision = state.coordinator.evaluate(&profile, mode, &snap);
+    state.last_decision = Some(decision);
+    state.last_eval = Some(now);
+    decision
+}
+
+/// Read the latest cached [`MemoryDecision`] without re-evaluating or allocating.
+pub fn last_memory_decision() -> Option<MemoryDecision> {
+    runtime().lock().unwrap_or_else(|e| e.into_inner()).last_decision
+}
+
+// ---------------------------------------------------------------------------
+// Per-feature opt-in switches (default OFF under `auto`; ON under `deck`/`z1e`
+// only for bundle-safe experiments, and always individually overridable).
+// ---------------------------------------------------------------------------
+
+/// `POCKETVIN_APU_UNIFIED_POOLS`: compact `16 MiB` unified pool / `32–64 MiB` spare policy (`host.rs`).
+pub fn use_compact_unified_pools() -> bool {
+    env_flag("POCKETVIN_APU_UNIFIED_POOLS").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_SMALL_BLOCK_RESERVE`: 8 spare blocks instead of 32 (`pager_vram.rs`).
+pub fn small_block_reserve_enabled() -> bool {
+    env_flag("POCKETVIN_SMALL_BLOCK_RESERVE").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_SLIM_RESERVE`: slim card reserve on `< 15 GiB` (`residency.rs`).
+pub fn slim_reserve_enabled() -> bool {
+    env_flag("POCKETVIN_SLIM_RESERVE").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_START_HEAPS_ON_DEMAND`: 2 MiB demand-commit for the 3 start heaps (`start_heaps.rs`).
+pub fn start_heaps_on_demand_enabled() -> bool {
+    env_flag("POCKETVIN_START_HEAPS_ON_DEMAND").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_DSTORAGE_TUNING`: RAM-scaled `dstorage` reserve/floor and `keeps=4` (`dstorage/blocks.rs`).
+pub fn dstorage_tuning_enabled() -> bool {
+    env_flag("POCKETVIN_DSTORAGE_TUNING").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_UMA_COORDINATOR`: enable active coordinator pressure decisions in `residency.rs`.
+pub fn uma_coordinator_enabled() -> bool {
+    env_flag("POCKETVIN_UMA_COORDINATOR").unwrap_or(false)
+}
+
+/// `POCKETVIN_TOPOLOGY_SHARE_CACHE`: allow single-L3 `share_one_cache` on <12T / Linux (`topology.rs`).
+pub fn topology_share_cache_enabled() -> bool {
+    env_flag("POCKETVIN_TOPOLOGY_SHARE_CACHE").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_WORK_POOL_TUNING`: cap `work_pool` workers & finish spins on APUs (`work_pool.rs`).
+pub fn work_pool_tuning_enabled() -> bool {
+    env_flag("POCKETVIN_WORK_POOL_TUNING").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_SPIN_TUNING`: lower `CRITICAL_SPIN_CAP` from `1024` to `96` (`spin_fixes.rs`).
+pub fn spin_tuning_enabled() -> bool {
+    env_flag("POCKETVIN_SPIN_TUNING").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_SENDER_TUNING`: shorten `pengvin-send` linger ticks (`queue/sender.rs`).
+pub fn sender_tuning_enabled() -> bool {
+    env_flag("POCKETVIN_SENDER_TUNING").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_PACING_TUNING`: lower frame-pacing busy-spin tail from `150 µs` to `35 µs` (`pacing.rs`).
+pub fn pacing_tuning_enabled() -> bool {
+    env_flag("POCKETVIN_PACING_TUNING").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_COMPILER_PERMIT_CAP`: cap `heavy_permits()` to `1` during gameplay (`compiler.rs`).
+pub fn compiler_permit_cap_enabled() -> bool {
+    env_flag("POCKETVIN_COMPILER_PERMIT_CAP").unwrap_or_else(bundle_opt_in)
+}
+
+/// `POCKETVIN_HOST_CACHED_SPILL`: prefer `HOST_CACHED` over write-combined spill memory (`host.rs`).
+/// Always opt-in (not included in bundle until hardware-verified).
 pub fn prefer_host_cached_spill() -> bool {
     env_flag("POCKETVIN_HOST_CACHED_SPILL").unwrap_or(false)
 }
 
-/// Whether `provider.rs` should request `NO_SHADOW` direct-in-place bindings on APUs (opt-in until hardware-verified).
+/// `POCKETVIN_NO_SHADOW`: pass `VK_UNIFIED_MEMORY_BIND_NO_SHADOW_BIT_PENGVIN` into RADV (`provider.rs`).
+/// Note: driver-side only — Rust-side `feed/` shadow tracking still runs. Always opt-in.
 pub fn zero_copy_no_shadow() -> bool {
     env_flag("POCKETVIN_NO_SHADOW").unwrap_or(false)
 }
 
-/// Whether `pager_vram.rs` should keep 8 spare blocks instead of 32 on APUs (on by default for APUs).
-pub fn small_block_reserve_default() -> bool {
-    env_flag("POCKETVIN_SMALL_BLOCK_RESERVE").unwrap_or_else(apu_active)
-}
-
-/// Whether `pengvin-hle::start_heaps` should commit start heaps on demand on APUs (on by default for APUs).
-pub fn start_heaps_on_demand_default() -> bool {
-    env_flag("POCKETVIN_START_HEAPS_ON_DEMAND").unwrap_or_else(apu_active)
-}
-
-/// Whether `um/arena.rs` should skip copying `CARD_CONSTANTS`/`CARD_SKINS`/`CARD_SCENE_TABLES`
-/// (100 MiB via streaming stores meant for discrete PCIe cards). Opt-in until hardware-verified.
+/// `POCKETVIN_DISABLE_ARENA_COPIES`: skip 100 MiB `CARD_CONSTANTS`/`CARD_SKINS`/`CARD_SCENE_TABLES` copies.
+/// Always opt-in until hardware-verified.
 pub fn disable_arena_copies() -> bool {
     env_flag("POCKETVIN_DISABLE_ARENA_COPIES").unwrap_or(false)
 }
@@ -159,6 +314,17 @@ mod tests {
     }
 
     #[test]
+    fn detection_state_starts_pending_and_defaults_conservative() {
+        assert_eq!(detection_state(), DetectionState::Pending);
+        assert!(!detected_amd_apu());
+        assert!(!apu_active());
+        assert!(!uma_coordinator_enabled());
+        assert!(!prefer_host_cached_spill());
+        assert!(!zero_copy_no_shadow());
+        assert!(!disable_arena_copies());
+    }
+
+    #[test]
     fn profile_classification_and_margins() {
         let deck = deck_16gb();
         assert!(deck.is_apu(ProfileMode::Auto));
@@ -221,6 +387,18 @@ mod tests {
         let _ = coord.evaluate(&p, ProfileMode::Auto, &calm);
         let d5 = coord.evaluate(&p, ProfileMode::Auto, &calm);
         assert_eq!(d5.pressure, PressureLevel::Normal);
+    }
+
+    #[test]
+    fn runtime_caches_single_decision_per_interval() {
+        let snap = MemorySnapshot {
+            physical_total: 16 * GIB,
+            host_available: 8 * GIB,
+            ..Default::default()
+        };
+        let first = update_memory_snapshot(snap);
+        let second = last_memory_decision().expect("decision cached");
+        assert_eq!(first, second);
     }
 
     #[test]

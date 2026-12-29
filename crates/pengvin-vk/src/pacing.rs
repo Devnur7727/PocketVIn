@@ -88,7 +88,7 @@ impl Clock for System {
         if t <= now {
             return;
         }
-        let tail_ns = pengvin_apu::cpu::pacing_spin_tail_ns(pengvin_apu::apu_active());
+        let tail_ns = pengvin_apu::cpu::pacing_spin_tail_ns(pengvin_apu::pacing_tuning_enabled());
         if t - now > tail_ns {
             let _waiting = pengvin_probe::waiting(pengvin_probe::Wait::Limiter, 0, 0);
             // A preemption here or a signal during the sleep must not move the frame deadline.
