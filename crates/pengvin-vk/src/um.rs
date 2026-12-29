@@ -5214,8 +5214,11 @@ impl Um {
         let Some(room) = self.ctx.measured_heap(heap) else { return };
         let physical = crate::d3d12x::accounts::ram_side_budget();
         let free = physical.card_free(room.free);
-        if free < 2 * room.headroom || physical.tight() || TICK.load(Ordering::Relaxed).is_multiple_of(10) {
-            crate::console_side::trim_heap(heap, free < room.headroom);
+        let coord_high = pengvin_apu::uma_coordinator_enabled()
+            && pengvin_apu::last_memory_decision()
+                .is_some_and(|d| d.pressure >= pengvin_apu::PressureLevel::High);
+        if coord_high || free < 2 * room.headroom || physical.tight() || TICK.load(Ordering::Relaxed).is_multiple_of(10) {
+            crate::console_side::trim_heap(heap, coord_high || free < room.headroom);
         }
     }
 
@@ -5232,8 +5235,11 @@ impl Um {
         let mut free = physical.card_free(room.free);
         let ours = card_bytes(&snapshot.pools);
         let yielding = free < working_room();
-        if (yielding || tight() || free < 2 * headroom || physical.tight() || tick().is_multiple_of(10))
-            && crate::console_side::trim_heap(heap, yielding || free < headroom)
+        let coord_high = pengvin_apu::uma_coordinator_enabled()
+            && pengvin_apu::last_memory_decision()
+                .is_some_and(|d| d.pressure >= pengvin_apu::PressureLevel::High);
+        if (coord_high || yielding || tight() || free < 2 * headroom || physical.tight() || tick().is_multiple_of(10))
+            && crate::console_side::trim_heap(heap, coord_high || yielding || free < headroom)
         {
             room = ctx.measured_heap(heap)?;
             free = physical.card_free(room.free);

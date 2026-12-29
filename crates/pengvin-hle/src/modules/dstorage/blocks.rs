@@ -256,6 +256,11 @@ fn decoded_shards() -> &'static [RwLock<DecodedShard>; DECODED_SHARDS] {
 }
 
 fn decoded_limit(free: usize) -> usize {
+    if pengvin_apu::uma_coordinator_enabled()
+        && pengvin_apu::last_memory_decision().is_some_and(|d| d.defer_noncritical_work)
+    {
+        return 0;
+    }
     let base = if keeps(2) { (free.saturating_sub(reserve_bytes()) / 2).min(DECODED_BASE) } else { 0 };
     let grows = keeps(8) || (keeps(4) && pengvin_gpu::streamed::card_mib() < SMALL_CARD_MIB);
     let short = if grows { pengvin_gpu::streamed::short_of_card() as usize } else { 0 };
