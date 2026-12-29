@@ -55,7 +55,7 @@ jobs:
         run: |
           $dir = "$env:RUNNER_TEMP\glslang"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/latest/download/glslang-main-windows-Release.zip" -OutFile "$dir\glslang.zip"
+          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip" -OutFile "$dir\glslang.zip"
           Expand-Archive -Path "$dir\glslang.zip" -DestinationPath $dir -Force
           $bin = (Get-ChildItem -Path $dir -Recurse -Filter "glslangValidator.exe" | Select-Object -First 1).DirectoryName
           if (-not $bin) { throw "glslangValidator.exe not found in archive" }

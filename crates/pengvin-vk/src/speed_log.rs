@@ -174,7 +174,12 @@ fn tell() {
             means.said(3),
             mb(memory.vram_used),
             mb(memory.vram_total),
-            crate::vk::own_driver::outside_card().map_or("?".to_owned(), |bytes| mb(bytes).to_string()),
+            {
+                #[cfg(windows)]
+                { crate::vk::own_driver::outside_card() }
+                #[cfg(not(windows))]
+                { None::<u64> }
+            }.map_or("?".to_owned(), |bytes| mb(bytes).to_string()),
             mb(memory.gtt_used),
             windows_budget(),
             mb(ram),
