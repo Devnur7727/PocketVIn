@@ -241,6 +241,12 @@ pub fn disable_arena_copies() -> bool {
     env_flag("POCKETVIN_DISABLE_ARENA_COPIES").unwrap_or(false)
 }
 
+/// `POCKETVIN_DIAGNOSTICS`: enable opt-in periodic aggregated diagnostic counters (zero policy changes).
+pub fn diagnostics_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_DIAGNOSTICS").unwrap_or(false))
+}
+
 /// Optional override to test `PRESENT_BESIDE` on AMD/RADV (`POCKETVIN_PRESENT_BESIDE=1|0`).
 pub fn present_beside_override() -> Option<bool> {
     env_flag("POCKETVIN_PRESENT_BESIDE")

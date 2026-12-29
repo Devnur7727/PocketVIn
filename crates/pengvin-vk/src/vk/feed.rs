@@ -708,6 +708,79 @@ pub(crate) fn tell(when: &str) {
     );
 }
 
+#[derive(Default)]
+struct FeedDiag {
+    since: Option<Instant>,
+    flushes: u64,
+    pages_scanned: u64,
+    dirty_pages: u64,
+    compared_pages: u64,
+    whole_pages: u64,
+    bytes_copied: u64,
+    copies_sent: u64,
+    shadow_ops: u64,
+    scan_ns: u64,
+    stage_copy_ns: u64,
+    send_ns: u64,
+    shadow_keep_ns: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn diag_record(
+    pages_scanned: u64,
+    dirty_pages: u64,
+    compared_pages: u64,
+    whole_pages: u64,
+    bytes_copied: u64,
+    copies_sent: u64,
+    shadow_ops: u64,
+    scan_ns: u64,
+    stage_copy_ns: u64,
+    send_ns: u64,
+    shadow_keep_ns: u64,
+) {
+    static DIAG: std::sync::OnceLock<Mutex<FeedDiag>> = std::sync::OnceLock::new();
+    let mut d = DIAG
+        .get_or_init(|| Mutex::new(FeedDiag::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    let since = *d.since.get_or_insert(now);
+    d.flushes = d.flushes.saturating_add(1);
+    d.pages_scanned = d.pages_scanned.saturating_add(pages_scanned);
+    d.dirty_pages = d.dirty_pages.saturating_add(dirty_pages);
+    d.compared_pages = d.compared_pages.saturating_add(compared_pages);
+    d.whole_pages = d.whole_pages.saturating_add(whole_pages);
+    d.bytes_copied = d.bytes_copied.saturating_add(bytes_copied);
+    d.copies_sent = d.copies_sent.saturating_add(copies_sent);
+    d.shadow_ops = d.shadow_ops.saturating_add(shadow_ops);
+    d.scan_ns = d.scan_ns.saturating_add(scan_ns);
+    d.stage_copy_ns = d.stage_copy_ns.saturating_add(stage_copy_ns);
+    d.send_ns = d.send_ns.saturating_add(send_ns);
+    d.shadow_keep_ns = d.shadow_keep_ns.saturating_add(shadow_keep_ns);
+    if now.duration_since(since) >= Duration::from_secs(5) {
+        tracing::info!(
+            flushes = d.flushes,
+            pages_scanned = d.pages_scanned,
+            dirty_pages = d.dirty_pages,
+            compared_pages = d.compared_pages,
+            whole_pages = d.whole_pages,
+            bytes_copied = d.bytes_copied,
+            copies_sent = d.copies_sent,
+            shadow_ops = d.shadow_ops,
+            scan_ms = format_args!("{:.2}", d.scan_ns as f64 / 1e6),
+            stage_copy_ms = format_args!("{:.2}", d.stage_copy_ns as f64 / 1e6),
+            send_ms = format_args!("{:.2}", d.send_ns as f64 / 1e6),
+            shadow_keep_ms = format_args!("{:.2}", d.shadow_keep_ns as f64 / 1e6),
+            "pocketvin feed diagnostics (5s window)"
+        );
+        *d = FeedDiag {
+            since: Some(now),
+            ..FeedDiag::default()
+        };
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
     pub copies: u64,
@@ -3456,7 +3529,9 @@ impl<C: Copies, W: Watch> Feed<C, W> {
             true
         });
         pages.announced.insert_all(&mut announced);
+        let diag = pengvin_apu::diagnostics_enabled();
         let before = pages.counts;
+        let scan_t0 = diag.then(Instant::now);
         {
             let _working = pengvin_probe::span!("feed: the pages owed are worked out");
             held(&mut |title| {
@@ -3470,6 +3545,11 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                 )
             });
         }
+        let scan_ns = scan_t0.map_or(0, |t| t.elapsed().as_nanos() as u64);
+        let mut stage_copy_ns = 0u64;
+        let mut send_ns = 0u64;
+        let mut shadow_keep_ns = 0u64;
+        let mut shadow_ops = 0u64;
         parts::part("work");
         let budget = copies.budget();
         let mut waits: Vec<(VkSemaphore, u64)> = Vec::new();
@@ -3502,11 +3582,15 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                 };
                 let mut staged = Ok(next);
                 let asked = pengvin_probe::now();
+                let stage_t0 = diag.then(Instant::now);
                 {
                     let _staging = pengvin_probe::span!("feed: a batch of pages is staged");
                     held(&mut |title| {
                         staged = pages.stage(title, planned, next, &mut upload, scratch)
                     });
+                }
+                if let Some(t) = stage_t0 {
+                    stage_copy_ns = stage_copy_ns.saturating_add(t.elapsed().as_nanos() as u64);
                 }
                 parts::part("stage");
                 let after = match staged {
@@ -3536,10 +3620,14 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                         waits.push((self.clock, *value));
                     }
                     let staged_len = upload.len() as u64;
+                    let send_t0 = diag.then(Instant::now);
                     let sent = {
                         let _sending = pengvin_probe::span!("feed: a batch of pages is sent");
                         upload.send(copies, batch, &waits, *value + 1)
                     };
+                    if let Some(t) = send_t0 {
+                        send_ns = send_ns.saturating_add(t.elapsed().as_nanos() as u64);
+                    }
                     match sent {
                         Ok(SendResult::Ok) => {}
                         Ok(SendResult::Wait(sem, val)) => {
@@ -3563,8 +3651,17 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                     }
                 }
                 parts::part("send");
+                if diag {
+                    shadow_ops = shadow_ops
+                        .saturating_add(batch.shadows.len() as u64)
+                        .saturating_add(batch.zero_shadows.len() as u64);
+                }
+                let keep_t0 = diag.then(Instant::now);
                 let _keeping = pengvin_probe::span!("feed: a batch's pages are kept as sent");
                 pages.sent(batch, upload.bytes(), patch_exclusive, patch_jobs);
+                if let Some(t) = keep_t0 {
+                    shadow_keep_ns = shadow_keep_ns.saturating_add(t.elapsed().as_nanos() as u64);
+                }
                 parts::part("kept");
                 next = after;
             }
@@ -3593,6 +3690,26 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                 shown = (all, distinct, title.piece_bytes());
             });
             pages.say(before, shown);
+        }
+        if diag {
+            let pages_scanned = planned.work.len() as u64;
+            let compared = pages.counts.compared.saturating_sub(before.compared);
+            let whole = pages.counts.whole.saturating_sub(before.whole);
+            let bytes_copied = pages.counts.bytes.saturating_sub(before.bytes);
+            let copies_sent = pages.counts.copies.saturating_sub(before.copies);
+            diag_record(
+                pages_scanned,
+                compared.saturating_add(whole),
+                compared,
+                whole,
+                bytes_copied,
+                copies_sent,
+                shadow_ops,
+                scan_ns,
+                stage_copy_ns,
+                send_ns,
+                shadow_keep_ns,
+            );
         }
         parts::count(pages.counts.compared - before.compared, pages.counts.whole - before.whole, pages.counts.bytes - before.bytes);
         parts::end(|| {
