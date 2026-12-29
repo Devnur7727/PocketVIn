@@ -120,7 +120,12 @@ impl SpillTypes {
     }
 
     pub fn select(self, memory_type_bits: u32) -> Option<u32> {
-        for mask in [self.host_visible_uncached, self.host_visible_cached, self.system_only] {
+        let order = if pengvin_apu::prefer_host_cached_spill() {
+            [self.host_visible_cached, self.host_visible_uncached, self.system_only]
+        } else {
+            [self.host_visible_uncached, self.host_visible_cached, self.system_only]
+        };
+        for mask in order {
             let m = mask & memory_type_bits;
             if m != 0 {
                 return Some(m.trailing_zeros());
@@ -170,6 +175,28 @@ impl PoolPolicy {
         heap_headroom: [0; 16],
     };
 
+    /// Compact unified-memory pool policy for 16–24 GB handheld APUs (`POCKETVIN_APU_UNIFIED_POOLS`).
+    pub const APU_UNIFIED: Self = Self {
+        block: 16 * MIB,
+        card_block: 16 * MIB,
+        spill_block: 16 * MIB,
+        small_card_block: 0,
+        small_card_cutoff: 0,
+        floor_caller_blocks: false,
+        step: UNIFIED_STEP,
+        low_water: 8 * MIB,
+        spare: 32 * MIB,
+        most_spare: 64 * MIB,
+        drop_spares_under_pressure: true,
+        spill_types: SpillTypes {
+            host_visible_uncached: 0,
+            host_visible_cached: 0,
+            system_only: 0,
+        },
+        spill_textures_on_budget: false,
+        heap_headroom: [0; 16],
+    };
+
     pub const PLAIN_VULKAN: Self = Self {
         block: UNIFIED_BLOCK,
         card_block: PLAIN_CARD_BLOCK,
@@ -198,7 +225,11 @@ impl PoolPolicy {
         memory_type_flags: &[u32],
     ) -> Self {
         let mut policy = if unified_memory {
-            Self::UNIFIED
+            if pengvin_apu::use_compact_unified_pools() {
+                Self::APU_UNIFIED
+            } else {
+                Self::UNIFIED
+            }
         } else {
             Self::PLAIN_VULKAN
         };
@@ -1461,6 +1492,7 @@ impl Host {
             _ => None,
         };
         let mut provider_facts = ProviderFacts::resolve(unified, title_memory);
+        pengvin_apu::register_detected_apu(properties.device_type == ash::vk::PhysicalDeviceType::INTEGRATED_GPU);
         let address_mode = match provider {
             Ok(super::provider::Provider::Arena(_)) => {
                 provider_facts.shows_device_memory = false;

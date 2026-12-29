@@ -519,7 +519,7 @@ impl Driver {
                 if matches!(name, binds::Name::Memory(_)) {
                     out.flags |= VK_UNIFIED_MEMORY_BIND_DEVICE_MEMORY_BIT_PENGVIN;
                 }
-                if shadow == binds::Shadow::Zero {
+                if shadow == binds::Shadow::Zero || pengvin_apu::zero_copy_no_shadow() {
                     out.flags |= VK_UNIFIED_MEMORY_BIND_NO_SHADOW_BIT_PENGVIN;
                 }
             }

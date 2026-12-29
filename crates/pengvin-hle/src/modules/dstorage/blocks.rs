@@ -5,9 +5,22 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 const MIB: usize = 1 << 20;
-pub(super) const RESERVE: usize = 3072 * MIB;
 pub(super) const REFRESH: Duration = Duration::from_secs(1);
-const FILE_CACHE_FLOOR: usize = 2048 * MIB;
+
+/// Reserve floor scaled to total system RAM and APU profile (replaces fixed 3 GiB on 16 GB devices).
+pub(super) fn reserve_bytes() -> usize {
+    pengvin_apu::memory::dstorage_reserve_bytes(
+        pengvin_linux::mem::total() as u64,
+        pengvin_apu::apu_active(),
+    ) as usize
+}
+
+fn file_cache_floor_bytes() -> usize {
+    pengvin_apu::memory::dstorage_file_cache_floor_bytes(
+        pengvin_linux::mem::total() as u64,
+        pengvin_apu::apu_active(),
+    ) as usize
+}
 
 const DECODED_SHARDS: usize = 8;
 const DECODED_BASE: usize = 512 * MIB;
@@ -19,13 +32,14 @@ const DECODED_CHUNK: usize = 8 * MIB;
 const SMALL_CARD_MIB: u64 = 14 << 10;
 
 /// Which keeps of unpacked blocks work: 1 the packed block with its unpacked bytes, 2 the unpacked requests,
-/// 4 more of these while a small card is short of memory, 8 the same on any card. Windows with more than six cores has only 4:
-/// filling the others costs fast driving more than their answers save; a 12 GB card gains by its keep. (Test) `PENGVIN_TEST_KEEPS=<sum>`.
+/// 4 more of these while a small card is short of memory, 8 the same on any card. Windows with more than six cores
+/// and APUs (both Linux and Windows, including 4C handhelds) default to 4: filling the others costs RAM and CPU
+/// more than their answers save; a small card gains by its keep. (Test) `PENGVIN_TEST_KEEPS=<sum>`.
 fn keeps(which: u8) -> bool {
     static ON: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| {
         std::env::var("PENGVIN_TEST_KEEPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| {
             let (topology, placement) = pengvin_linux::cpu::host();
-            if cfg!(windows) && topology.cores_in(&placement.all()) > 6 { 4 } else { 15 }
+            if pengvin_apu::apu_active() || (cfg!(windows) && topology.cores_in(&placement.all()) > 6) { 4 } else { 15 }
         })
     });
     *ON & which != 0
@@ -242,7 +256,7 @@ fn decoded_shards() -> &'static [RwLock<DecodedShard>; DECODED_SHARDS] {
 }
 
 fn decoded_limit(free: usize) -> usize {
-    let base = if keeps(2) { (free.saturating_sub(RESERVE) / 2).min(DECODED_BASE) } else { 0 };
+    let base = if keeps(2) { (free.saturating_sub(reserve_bytes()) / 2).min(DECODED_BASE) } else { 0 };
     let grows = keeps(8) || (keeps(4) && pengvin_gpu::streamed::card_mib() < SMALL_CARD_MIB);
     let short = if grows { pengvin_gpu::streamed::short_of_card() as usize } else { 0 };
     let extra = (free.saturating_sub(pengvin_linux::mem::kept_free()) / 2).min(short);
@@ -411,7 +425,7 @@ pub(super) fn available() -> (Instant, usize) {
 /// the kernel takes it back when it needs to: by unused memory alone, a cache that had filled the RAM once would have
 /// every later read dropped, and read from the disk again each time.
 pub(super) fn room_for_file_cache() -> bool {
-    available().1 > FILE_CACHE_FLOOR
+    available().1 > file_cache_floor_bytes()
 }
 
 impl Blocks {
@@ -447,7 +461,7 @@ fn ready(cache: &'static OnceLock<Mutex<Blocks>>, cap: usize) -> MutexGuard<'sta
     c.refreshing = true;
     drop(c);
     let (sampled, free) = available();
-    let limit = (free.saturating_sub(RESERVE) / 16).min(cap);
+    let limit = (free.saturating_sub(reserve_bytes()) / 16).min(cap);
     let mut c = blocks(cache);
     if c.checked == Some(now) {
         c.refreshing = false;

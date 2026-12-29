@@ -13,6 +13,7 @@ arc-swap = "1"
 ash = { version = "0.38", default-features = false, features = ["std"] }
 once_cell = "1"
 image.workspace = true
+pengvin-apu.workspace = true
 pengvin-canvas.workspace = true
 pengvin-probe.workspace = true
 sha2.workspace = true

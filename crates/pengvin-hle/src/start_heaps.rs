@@ -21,7 +21,7 @@ pengvin_core::switch!(ON_DEMAND = "dev.gpu.start_heaps_on_demand", Nvk, Launch,
     "The title's three start heaps take RAM only where something is placed, not all they reserve.");
 
 pub fn on_demand() -> bool {
-    ON_DEMAND.on()
+    ON_DEMAND.on() || pengvin_apu::start_heaps_on_demand_default()
 }
 
 const PIECE: usize = 2 << 20;
@@ -59,7 +59,7 @@ static HEAPS: [OnceLock<Heap>; 3] = [const { OnceLock::new() }; 3];
 
 /// Whether the heap at `at` gets its memory piece by piece from here on; if not, the caller backs it whole.
 pub(crate) fn takes(at: usize, bytes: usize) -> bool {
-    if TITLE.get().is_none() || !ON_DEMAND.on() || !at.is_multiple_of(PIECE) {
+    if TITLE.get().is_none() || !on_demand() || !at.is_multiple_of(PIECE) {
         return false;
     }
     let mut heap = Some(Heap {

@@ -924,8 +924,12 @@ pub fn can_pregrow() -> bool {
     })
 }
 
+fn small_reserve_active() -> bool {
+    SMALL_BLOCK_RESERVE.on() || pengvin_apu::small_block_reserve_default()
+}
+
 pub fn spare_blocks() -> usize {
-    if SMALL_BLOCK_RESERVE.on() { FEW_BLOCKS } else { SPARE_BLOCKS }
+    if small_reserve_active() { FEW_BLOCKS } else { SPARE_BLOCKS }
 }
 
 pub fn refills_here() {
@@ -933,7 +937,7 @@ pub fn refills_here() {
 }
 
 fn runs_low() -> bool {
-    SMALL_BLOCK_RESERVE.on() && store(|s| s.free.len() < FEW_BLOCKS)
+    small_reserve_active() && store(|s| s.free.len() < FEW_BLOCKS)
 }
 
 pub fn refill_if_low() {

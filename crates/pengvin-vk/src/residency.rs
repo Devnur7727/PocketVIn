@@ -54,7 +54,7 @@ fn plain_reserve(total: u64) -> u64 {
     if total == 0 {
         return 0;
     }
-    if total < 15 * GIB && SLIM_RESERVE.on() {
+    if total < 15 * GIB && (SLIM_RESERVE.on() || pengvin_apu::small_block_reserve_default()) {
         return (total / 12).max(512 * MIB);
     }
     let least = if total >= 15 * GIB {

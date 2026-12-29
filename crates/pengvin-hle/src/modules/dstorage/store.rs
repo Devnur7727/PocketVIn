@@ -264,7 +264,7 @@ struct Queue {
 
 impl Queue {
     fn reserve(&mut self, key: Key, len: usize, available: usize) -> bool {
-        let limit = if available <= blocks::RESERVE { PRESSURE_BYTES } else { QUEUE_BYTES };
+        let limit = if available <= blocks::reserve_bytes() { PRESSURE_BYTES } else { QUEUE_BYTES };
         if self.bytes + len > limit || !self.reserved.insert(key) {
             return false;
         }
