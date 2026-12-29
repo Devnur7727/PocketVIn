@@ -7,6 +7,9 @@
 - `backend.rs`: attaches Vulkan 1.4 backend to single `VkContext`, enables `gfx11_native_buffers` when `host.unified_memory() && gfx11_native_on(host.gfx11_0())`.
 - `list/commands.rs` (2,411 lines) and `list/plan.rs` (1,060 lines): the **live** command-list planning and Vulkan recording hot path.
 - `list/work/replay.rs` (707 lines): **offline** frame-recording validator/replayer (`Frame::validate()`, `Frame::replay()`, `first_difference()`) — useful for regression checking, **not** the live per-frame replay loop.
+- `barriers.rs` (2,809 lines): already performs `DirtyStages` barrier pruning (`prune`, `prune_image`, `prune_and_update`) and `enhanced_dependency`. Audit before assuming redundant barriers exist.
+- `frame/` (`graph.rs` 88 KB, `fuse.rs` 40 KB, `schedule.rs` 26 KB, `ready.rs` 23 KB, `play.rs` 20 KB, `link.rs` 20 KB): automatic frame-graph/pass-fusion compiler. **Important:** `FRAME_COMPILER` (`frame/mod.rs:20`) defaults to `Never` and `frame::on()` requires `pengvin_core::gpu::nvidia::plan().is_some()`, so it is **currently inactive on AMD**.
+- `queue/sender.rs` (234 lines): dedicated `pengvin-send` thread with `_rdtsc()` spin loops (`linger_ticks()` in `hand_and_present`, `hand_and_wait`, `doze`, `linger`, `run`). `PRESENT_BESIDE` defaults to `NvidiaAndNvk` (so AMD falls back to `hand_and_wait` unless `POCKETVIN_PRESENT_BESIDE=1` is tested). `take()` already uses `SmallVec<[Given; 8]>`.
 - `compiler.rs`: background shader compilation & specialization.
   - `heavy_permits_for_ram()`: `<= 24 GiB` → `2` permits, `<= 40 GiB` → `4`, `> 40 GiB` → `8`.
   - **PocketVIn update:** `heavy_permits()` supports an opt-in cap of **`1`** via `POCKETVIN_COMPILER_PERMIT_CAP` (or `deck`/`z1e` bundle); remains baseline default under `POCKETVIN_PROFILE=auto`.
