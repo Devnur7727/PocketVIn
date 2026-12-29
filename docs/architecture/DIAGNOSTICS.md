@@ -66,7 +66,8 @@ Emitted from `crates/pengvin-vk/src/vk/feed.rs` (`diag_record()`).
 2. **`ProfileMode::Off` vs tight memory:** In `pengvin-apu/src/memory.rs::MemoryCoordinator::evaluate()`, `raw` pressure classification still runs when `profile.is_tight_memory()` is true (e.g., 16 GB devices) even under `ProfileMode::Off`. This does not alter runtime behavior unless `POCKETVIN_UMA_COORDINATOR=1` is set.
 3. **MiB truncation in logs:** Fields ending in `_mib` use `bytes >> 20`. Internally, `CoordinatorStats` retains exact `u64` byte counts.
 4. **Driver-side vs Rust-side shadow tracking:** `changed_shadow_entries` and `zero_shadow_entries` observe Rust-side `feed/` shadow tracking only. Enabling `POCKETVIN_NO_SHADOW=1` changes the Mesa flag (`no_smem`) without removing Rust-side shadow tracking.
-5. **No real hardware baseline yet:** All counters are unit-tested (`pengvin-apu`) and CI-verified on Linux and Windows, but have not yet been collected on a real Steam Deck or ROG Ally Z1 Extreme.
+5. **`trim_decoded()` trigger condition (`dstorage.rs:907`):** Currently only runs when a worker becomes idle, `idle.check` fires, **and** `available <= blocks::reserve_bytes()`. If `POCKETVIN_UMA_COORDINATOR=1` escalates due to GPU heap headroom or cgroup limits while `available > blocks::reserve_bytes()`, `decoded_limit()` returns `0` without calling `trim_decoded()` — so `decoded_chunk_storage_reclaimed_mib_*` may remain `0` until `available` drops below `reserve_bytes()`.
+6. **No real hardware baseline yet:** All counters are unit-tested (`pengvin-apu`) and CI-verified on Linux and Windows, but have not yet been collected on a real Steam Deck or ROG Ally Z1 Extreme.
 
 ---
 
