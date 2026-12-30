@@ -47,6 +47,12 @@ Emitted from `crates/pengvin-vk/src/vk/feed.rs` (`diag_record()`).
 | `trim_requests_5s` | count | interval | `coord.trim_requests - prev` | Counts only coordinator-triggered trims (`coord_high`), not periodic/low-free trims. |
 | `high_pressure_ms_5s` | ms | interval | `coord.high_pressure_ms - prev` | Only accumulates on `update_memory_snapshot()` ticks (`residency.rs::vram_low()`, ≥ 50 ms apart) while previous pressure was `>= High`. |
 | `decoded_chunk_storage_reclaimed_mib_5s` | MiB (`>> 20`) | interval | `(coord.reclaimed - prev) >> 20` | Truncated down to whole MiB (small reclaims < 1 MiB appear as `0`). Counts `chunks.len() * chunk_bytes` only — excludes `HashMap`, keys, and allocator overhead. |
+| `pager_copy_fenced_mib_5s` | MiB (`>> 20`) | interval | `ExtraDiagStats::pager_copy_fenced_bytes` delta | CPU-fallback copies inside `pager_vram.rs::copy_fenced()` only; does **not** include GPU prologue copies. Truncated down to whole MiB. |
+| `pager_places_5s` | count | interval | `ExtraDiagStats::pager_place_calls` delta | Calls to `pager_vram.rs::place()`, not total bytes placed. |
+| `pager_unbinds_5s` | count | interval | `ExtraDiagStats::pager_unbind_calls` delta | Actual bound blocks removed in `pager_vram.rs::let_go()` (`NotBound` excluded). |
+| `readback_linear_mib_5s` | MiB (`>> 20`) | interval | `ExtraDiagStats::readback_linear_bytes` delta | Actual pixel payload copied in `readback.rs::copy_linear_rows()` (`height * row_bytes`, excluding pitch padding). Truncated down to whole MiB. |
+| `residency_settle_calls_5s` | count | interval | `ExtraDiagStats::residency_settle_calls` delta | Invocations of `um.rs::settle_residency()` (including early returns). |
+| `residency_settle_ms_5s` | ms (2 dp) | interval | `ExtraDiagStats::residency_settle_ns` delta | Wall-clock duration inside `um.rs::settle_residency()` (via `Drop` guard); includes scheduler jitter and `trim_heap()` time. |
 
 ### 2. Cumulative Totals (Since Process Start — Never Reset)
 

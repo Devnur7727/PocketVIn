@@ -17,10 +17,10 @@ Full live field definitions live in [architecture/DIAGNOSTICS.md](architecture/D
 | Staging-ring occupancy / HWM / wraps / waits | **Implemented (`4112089`)** | `ring_hwm_mib`, `ring_in_use_mib`, `ring_wraps_total`, `wait_results_5s` (`card.rs::RingStats` + `WAIT_RESULTS` atomic; measures occupancy/reuse, **not** GPU transfer duration) |
 | CPU time (scan / stage / send / shadow keep) | **Implemented** | `scan_ms`, `stage_copy_ms`, `send_ms`, `shadow_keep_ms` (`feed.rs`, opt-in `POCKETVIN_DIAGNOSTICS=1`) |
 | GPU copy / fill execution time | **Missing** | Would require timestamp queries around `card.rs` transfer command buffers |
-| Pager allocation / eviction / migration / waits | **Missing** | `pager_vram.rs` has no unified counter exported to `DIAGNOSTICS.md` |
-| Residency transitions & wait time | **Partial** | `pressure_transitions_*`, `trim_requests_*`, `high_pressure_ms_*` (sampling-based, ≥50 ms) |
+| Pager allocation / eviction / migration / waits | **Partial** | `pager_copy_fenced_mib_5s`, `pager_places_5s`, `pager_unbinds_5s` (lock-free atomics, `POCKETVIN_DIAGNOSTICS=1`); GPU prologue bytes & waits still missing |
+| Residency transitions & wait time | **Partial** | `pressure_transitions_*`, `trim_requests_*`, `high_pressure_ms_*` (≥50 ms sampling), `residency_settle_calls_5s`, `residency_settle_ms_5s` |
 | DirectStorage compressed / decompressed / decoded cache | **Partial** | `PENGVIN_STREAM_TELL=1` prints request stats; `decoded_payload_live_mib` tracks live populated `Vec::len()`, `decoded_allocated_live_mib` tracks live `Vec::capacity()` (fed to coordinator), and `decoded_chunk_storage_{reclaimed,retained}_mib*` track last `trim_decoded()` pass (all exclude `HashMap`/allocator metadata) |
-| Readback bytes & wait time | **Missing** | `d3d12x/readback.rs` has no exported diagnostic counter |
+| Readback bytes & wait time | **Partial** | `readback_linear_mib_5s` (`copy_linear_rows` payload bytes); wait duration still missing |
 
 **Hard rules preserved:** interval vs cumulative vs gauge clearly separated; costly diagnostics remain opt-in (`POCKETVIN_DIAGNOSTICS=1`); overhead caveat documented; counters alone are not proof of performance.
 

@@ -15,14 +15,14 @@
 | `upstream` | `https://seed.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho.git` |
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Active branch | `handheld/core-engine` |
-| `HEAD` | `b8d9aad6e1387a0fc60d08528b5c42995eb54f65` *(prior to pending review-fix commit)* |
-| `origin/handheld/core-engine` | `b8d9aad6e1387a0fc60d08528b5c42995eb54f65` |
-| Commits ahead of `main` | **30** (at `b8d9aad`) |
+| `HEAD` | `b7b9ed9024c5394e685601e409613b6fbeac7df0` |
+| `origin/handheld/core-engine` | `b7b9ed9024c5394e685601e409613b6fbeac7df0` |
+| Commits ahead of `main` | **32** (at `b7b9ed9`) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
 
-## 2. Commit Summary Since Base (`main..b8d9aad`, 30 Commits)
+## 2. Commit Summary Since Base (`main..b7b9ed9`, 32 Commits)
 
 | # | SHA | Category | Summary of Change |
 | --- | --- | --- | --- |
@@ -56,6 +56,8 @@
 | 28 | `4112089` | fix/feat | Replaced `DECODED_NONEMPTY` with atomic `DECODED_CHUNKS` + live payload counter, added `RingStats` & direct/host/wait counters, wired `vram_low()` inputs, expanded CI tests |
 | 29 | `ac13357` | docs | Added `ROADMAP.md`, `BASELINE.md`, `BYTE_TRAVEL_AUDIT.md`, `M2–M16` reports, `CONFIGURATION.md` |
 | 30 | `b8d9aad` | ci | Scoped `pengvin-vk` `card::tests` to Linux only (upstream WingVIn v0.1.19 Windows `#[cfg(test)]` bug) while keeping `dstorage blocks::tests` on both OSes |
+| 31 | `c6d0973` | feat/test | Tracked decoded `allocated_bytes` (`Vec::capacity()`) separately from `payload_bytes`, fed `decoded_allocated_live_bytes()` to `residency.rs::vram_low()`, added multi-threaded `concurrent_insert_and_trim_keep_counters_exact` test |
+| 32 | `b7b9ed9` | docs | Synced `BASELINE.md`, `ROADMAP_STATUS.md`, milestone audits, `DIAGNOSTICS.md`, and `RDNA3_AND_DRIVER_AUDIT.md` default-flag table |
 
 ---
 
@@ -79,6 +81,7 @@ Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workf
 
 | Run ID | SHA | Status | Conclusion | Created (UTC) |
 | --- | --- | --- | --- | --- |
+| `52701202972` | `b7b9ed9` | `completed` | `success` | `2026-12-30T07:14:09Z` *(double green: includes `concurrent_insert_and_trim_keep_counters_exact` on both OSes & `card::tests` on Linux)* |
 | `52695593069` | `b8d9aad` | `completed` | `success` | `2026-12-30T06:33:29Z` *(double green: Linux includes `card::tests`)* |
 | `52694508832` | `ac13357` | `completed` | `failure` | `2026-12-30T06:25:33Z` *(Linux passed; Windows hit upstream `pengvin-vk` `#[cfg(test)]` bug)* |
 | `52680347730` | `19a3b4d` | `completed` | `success` | `2026-12-30T04:37:24Z` |

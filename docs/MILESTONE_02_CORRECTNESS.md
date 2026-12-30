@@ -1,6 +1,6 @@
 # Milestone 2 — Correctness & Architectural Stabilization Report
 
-> Branch: `handheld/core-engine` (pushed through `b8d9aad`, CI [`52695593069`](https://github.com/Devnur7727/PocketVIn/actions/runs/52695593069) double green; upgraded with `allocated_bytes` + real concurrent stress test).
+> Branch: `handheld/core-engine` (pushed through `b7b9ed9`, CI [`52701202972`](https://github.com/Devnur7727/PocketVIn/actions/runs/52701202972) double green including `allocated_bytes` and concurrent stress test).
 
 ## Correctness Issue Register
 
@@ -15,6 +15,6 @@
 | **C7** | `crates/pengvin-vk/src/um/arena.rs` (`POCKETVIN_DISABLE_ARENA_COPIES=1`) | Verified both `um.rs:2559` (`rescan_cpu_writes` → `invalidate_feed()`) and `um.rs:2569` (`writeback` → `door.announce()`) + `um.rs:5291` (`14/32 MiB` `Keep::Card` marks) handle `written() == false`. | **Source-verified fallback (runtime unverified)** | Keep always opt-in until tested on real hardware (see Milestone 5). |
 
 ## Verification Status
-- **Source-verified, fixed & CI-verified (`52695593069`):** C1 (`DECODED_CHUNKS` + `payload_bytes` tested on Linux + Windows). Pending CI run for the newly added `allocated_bytes` counter and concurrent `std::thread::scope` stress test.
+- **Source-verified, fixed & CI-verified (`52701202972`):** C1 (`DECODED_CHUNKS`, `payload_bytes`, `allocated_bytes`, and multi-threaded `concurrent_insert_and_trim_keep_counters_exact` all passed on Linux + Windows).
 - **Local `cargo` check:** unavailable on Android host.
 - **Unverified:** Runtime/stress behavior under multi-threaded Deck/Ally streaming bursts, Linux `uffd` vs Windows `MEM_WRITE_WATCH`, and `device-lost` recovery under real GPU hang.
