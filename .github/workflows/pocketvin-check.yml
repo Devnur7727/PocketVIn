@@ -85,3 +85,44 @@ jobs:
       - name: Check modified core engine crates
         run: |
           cargo check -p pengvin-apu -p pengvin-linux -p pengvin-game -p pengvin-vk -p pengvin-gpu -p pengvin-hle
+
+      - name: Validate candidate GFX11 shaders (compile-only, not registered)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/gfx11-check"
+          glslangValidator -V --target-env vulkan1.3 -DPENGVIN_GFX11 \
+            crates/pengvin-gpu/src/d3d12x/primary_shade.comp \
+            -o "$RUNNER_TEMP/gfx11-check/primary_shade_gfx11.spv"
+          glslangValidator -V --target-env vulkan1.3 -DPENGVIN_GFX11 -DIRRADIANCE_CACHE_SHADE \
+            crates/pengvin-gpu/src/d3d12x/irradiance_cache_shade_verify.comp \
+            -o "$RUNNER_TEMP/gfx11-check/irradiance_cache_shade_gfx11.spv"
+          glslangValidator -V --target-env vulkan1.3 -DPENGVIN_GFX11 \
+            crates/pengvin-gpu/src/d3d12x/vehicle.frag \
+            -o "$RUNNER_TEMP/gfx11-check/vehicle_gfx11.spv"
+          glslangValidator -V --target-env vulkan1.3 -DPENGVIN_GFX11 -DPENGVIN_QUAD_MASK \
+            crates/pengvin-gpu/src/d3d12x/vehicle.frag \
+            -o "$RUNNER_TEMP/gfx11-check/vehicle_quad_gfx11.spv"
+
+      - name: Validate candidate GFX11 shaders (compile-only, not registered)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\gfx11-check"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $ErrorActionPreference = "Stop"
+          glslangValidator -V --target-env vulkan1.3 -DPENGVIN_GFX11 `
+            crates/pengvin-gpu/src/d3d12x/primary_shade.comp `
+            -o "$out\primary_shade_gfx11.spv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          glslangValidator -V --target-env vulkan1.3 -DPENGVIN_GFX11 -DIRRADIANCE_CACHE_SHADE `
+            crates/pengvin-gpu/src/d3d12x/irradiance_cache_shade_verify.comp `
+            -o "$out\irradiance_cache_shade_gfx11.spv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          glslangValidator -V --target-env vulkan1.3 -DPENGVIN_GFX11 `
+            crates/pengvin-gpu/src/d3d12x/vehicle.frag `
+            -o "$out\vehicle_gfx11.spv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          glslangValidator -V --target-env vulkan1.3 -DPENGVIN_GFX11 -DPENGVIN_QUAD_MASK `
+            crates/pengvin-gpu/src/d3d12x/vehicle.frag `
+            -o "$out\vehicle_quad_gfx11.spv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
