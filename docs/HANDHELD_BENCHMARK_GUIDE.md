@@ -19,12 +19,13 @@ Use PocketVIn's built-in harness (`apps/pengvin/src/benchmark/` + `PENGVIN_STREA
 
 ### Baseline (default `POCKETVIN_PROFILE=auto` preserves WingVIn v0.1.19 behavior)
 ```sh
-PENGVIN_STREAM_TELL=1 <launch command>
+POCKETVIN_DIAGNOSTICS=1 PENGVIN_STREAM_TELL=1 <launch command>
 ```
+See [DIAGNOSTICS.md](architecture/DIAGNOSTICS.md) for every emitted field (5 s interval vs cumulative vs gauge, units, and what each metric does **not** measure). Run one pass with `POCKETVIN_DIAGNOSTICS` unset too if checking sub-millisecond overhead.
 
 ### Opt-In Handheld Bundle (all bundle-safe tweaks together — test AFTER isolated flags!)
 ```sh
-POCKETVIN_PROFILE=deck PENGVIN_STREAM_TELL=1 <launch command>   # or z1e
+POCKETVIN_PROFILE=deck POCKETVIN_DIAGNOSTICS=1 PENGVIN_STREAM_TELL=1 <launch command>   # or z1e
 ```
 
 ### Individual Opt-In Flags (test ONE flag at a time!)
