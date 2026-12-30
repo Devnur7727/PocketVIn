@@ -26,8 +26,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 static DECODED_LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
+static DECODED_ALLOCATED_LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// Atomically adjust live populated decoded payload bytes (`DecodedShard::payload_bytes`).
+/// Atomically add live populated decoded payload bytes (`DecodedShard::payload_bytes`).
 /// Using a single atomic add/sub prevents stale-overwrite races between concurrent shards,
 /// and excludes unfaulted chunk capacity, `HashMap`, keys, and allocator overhead.
 pub fn add_decoded_payload_live(bytes: u64) {
@@ -50,6 +51,31 @@ pub fn sub_decoded_payload_live(bytes: u64) {
 /// Read live populated decoded payload bytes published by `dstorage/blocks.rs`.
 pub fn decoded_chunk_storage_live_bytes() -> u64 {
     DECODED_LIVE_BYTES.load(AtomicOrdering::Acquire)
+}
+
+/// Atomically add allocated decoded-chunk `Vec::capacity()` bytes (`DecodedShard::allocated_bytes`).
+/// Tracks the backing capacity reserved for chunks (upper bound on reclaimable chunk memory;
+/// excludes `HashMap`, keys, and allocator metadata).
+pub fn add_decoded_allocated_live(bytes: u64) {
+    if bytes != 0 {
+        DECODED_ALLOCATED_LIVE_BYTES.fetch_add(bytes, AtomicOrdering::Release);
+    }
+}
+
+/// Atomically subtract dropped decoded-chunk `Vec::capacity()` bytes (saturating at 0).
+pub fn sub_decoded_allocated_live(bytes: u64) {
+    if bytes != 0 {
+        let _ = DECODED_ALLOCATED_LIVE_BYTES.fetch_update(
+            AtomicOrdering::Release,
+            AtomicOrdering::Acquire,
+            |cur| Some(cur.saturating_sub(bytes)),
+        );
+    }
+}
+
+/// Read allocated decoded-chunk capacity bytes published by `dstorage/blocks.rs`.
+pub fn decoded_allocated_live_bytes() -> u64 {
+    DECODED_ALLOCATED_LIVE_BYTES.load(AtomicOrdering::Acquire)
 }
 
 /// Explicit hardware detection state (replaces an ambiguous `bool` that could silently lock `false`).

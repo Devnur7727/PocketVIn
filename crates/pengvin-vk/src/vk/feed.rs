@@ -820,6 +820,8 @@ fn diag_record(
             high_pressure_ms_total = coord.high_pressure_ms,
             decoded_chunk_storage_reclaimed_mib_total = coord.decoded_chunk_storage_reclaimed_bytes >> 20,
             decoded_chunk_storage_retained_mib = coord.decoded_chunk_storage_retained_bytes >> 20,
+            decoded_payload_live_mib = pengvin_apu::decoded_chunk_storage_live_bytes() >> 20,
+            decoded_allocated_live_mib = pengvin_apu::decoded_allocated_live_bytes() >> 20,
             "pocketvin feed + coordinator diagnostics (5s interval + cumulative totals)"
         );
         *d = FeedDiag {

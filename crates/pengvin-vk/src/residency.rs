@@ -91,7 +91,8 @@ impl BudgetSample {
                 process_limit_remaining: pengvin_linux::mem::before_limit(),
                 gpu_heap_budget: (self.vram_total > 0).then_some(self.vram_total),
                 gpu_heap_usage: (self.vram_total > 0).then_some(self.vram_used),
-                streaming_cache_bytes: pengvin_apu::decoded_chunk_storage_live_bytes(),
+                // Use allocated chunk capacity (upper bound on reclaimable chunk memory), not populated payload.
+                streaming_cache_bytes: pengvin_apu::decoded_allocated_live_bytes(),
                 ..Default::default()
             }))
         } else {

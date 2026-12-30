@@ -156,6 +156,7 @@ struct DecodedShard {
     chunk_bytes: usize,
     limit: usize,
     payload_bytes: usize,
+    allocated_bytes: usize,
 }
 
 impl Default for DecodedShard {
@@ -174,6 +175,7 @@ impl DecodedShard {
             chunk_bytes,
             limit: 0,
             payload_bytes: 0,
+            allocated_bytes: 0,
         }
     }
 
@@ -195,10 +197,18 @@ impl DecodedShard {
             return;
         }
         if self.chunks.back().is_none_or(|chunk| chunk.data.len() + bytes.len() > self.chunk_bytes) {
-            let grown = if self.chunks.len() < self.max_chunks { Chunk::try_new(self.chunk_bytes) } else { None };
+            let grown = if self.chunks.len() < self.max_chunks {
+                Chunk::try_new(self.chunk_bytes)
+            } else {
+                None
+            };
+            let is_new = grown.is_some();
             let Some(chunk) = grown.or_else(|| self.retire()) else {
                 return;
             };
+            if is_new {
+                self.allocated_bytes = self.allocated_bytes.saturating_add(chunk.data.capacity());
+            }
             self.chunks.push_back(chunk);
         }
         let newest = self.oldest.wrapping_add(self.chunks.len() as u32 - 1);
@@ -217,7 +227,10 @@ impl DecodedShard {
         self.max_chunks = limit / self.chunk_bytes;
         let mut dropped = Vec::new();
         while self.chunks.len() > self.max_chunks {
-            dropped.extend(self.retire());
+            if let Some(chunk) = self.retire() {
+                self.allocated_bytes = self.allocated_bytes.saturating_sub(chunk.data.capacity());
+                dropped.push(chunk);
+            }
         }
         dropped
     }
@@ -269,12 +282,19 @@ fn apply_chunk_and_payload_delta(
     after_chunks: usize,
     before_payload: usize,
     after_payload: usize,
+    before_alloc: usize,
+    after_alloc: usize,
 ) {
     apply_chunk_delta_to(&DECODED_CHUNKS, before_chunks, after_chunks);
     if after_payload > before_payload {
         pengvin_apu::add_decoded_payload_live((after_payload - before_payload) as u64);
     } else if before_payload > after_payload {
         pengvin_apu::sub_decoded_payload_live((before_payload - after_payload) as u64);
+    }
+    if after_alloc > before_alloc {
+        pengvin_apu::add_decoded_allocated_live((after_alloc - before_alloc) as u64);
+    } else if before_alloc > after_alloc {
+        pengvin_apu::sub_decoded_allocated_live((before_alloc - after_alloc) as u64);
     }
 }
 
@@ -375,13 +395,21 @@ pub(super) fn put_decoded(key: DecodedKey, bytes: &[u8]) {
         let mut s = shard.write().unwrap_or_else(|e| e.into_inner());
         let before_chunks = s.chunks.len();
         let before_payload = s.payload_bytes;
+        let before_alloc = s.allocated_bytes;
         let dropped = if s.limit != limit {
             s.shrink_to(limit)
         } else {
             Vec::new()
         };
         s.insert(key, bytes);
-        apply_chunk_and_payload_delta(before_chunks, s.chunks.len(), before_payload, s.payload_bytes);
+        apply_chunk_and_payload_delta(
+            before_chunks,
+            s.chunks.len(),
+            before_payload,
+            s.payload_bytes,
+            before_alloc,
+            s.allocated_bytes,
+        );
         dropped
     };
     drop(dropped);
@@ -424,7 +452,14 @@ pub(super) fn clear() {
     if let Some(shards) = DECODED.get() {
         for shard in shards {
             let released = std::mem::take(&mut *shard.write().unwrap_or_else(|e| e.into_inner()));
-            apply_chunk_and_payload_delta(released.chunks.len(), 0, released.payload_bytes, 0);
+            apply_chunk_and_payload_delta(
+                released.chunks.len(),
+                0,
+                released.payload_bytes,
+                0,
+                released.allocated_bytes,
+                0,
+            );
             drop(released);
         }
     }
@@ -444,6 +479,7 @@ pub(super) fn trim_decoded(free: usize) {
         let mut s = shard.write().unwrap_or_else(|e| e.into_inner());
         let before_chunks = s.chunks.len();
         let before_payload = s.payload_bytes;
+        let before_alloc = s.allocated_bytes;
         let before = if track {
             (before_chunks * s.chunk_bytes) as u64
         } else {
@@ -451,7 +487,14 @@ pub(super) fn trim_decoded(free: usize) {
         };
         let dropped = s.shrink_to(limit);
         let after_chunks = s.chunks.len();
-        apply_chunk_and_payload_delta(before_chunks, after_chunks, before_payload, s.payload_bytes);
+        apply_chunk_and_payload_delta(
+            before_chunks,
+            after_chunks,
+            before_payload,
+            s.payload_bytes,
+            before_alloc,
+            s.allocated_bytes,
+        );
         if track {
             let after = (after_chunks * s.chunk_bytes) as u64;
             reclaimed = reclaimed.saturating_add(before.saturating_sub(after));
@@ -663,5 +706,93 @@ mod tests {
         apply_chunk_delta_to(&counter, b0, s0.chunks.len());
         assert_eq!(counter.load(Ordering::Acquire), 0);
         assert_eq!(s0.payload_bytes, 0);
+        assert_eq!(s0.allocated_bytes, 0);
+    }
+
+    #[test]
+    fn concurrent_insert_and_trim_keep_counters_exact() {
+        use std::sync::atomic::AtomicU64;
+
+        let shards: [RwLock<DecodedShard>; DECODED_SHARDS] =
+            std::array::from_fn(|_| RwLock::new(DecodedShard::new(64)));
+        let chunks = AtomicUsize::new(0);
+        let payload = AtomicU64::new(0);
+        let allocated = AtomicU64::new(0);
+
+        let update = |before_c: usize, after_c: usize, before_p: usize, after_p: usize, before_a: usize, after_a: usize| {
+            apply_chunk_delta_to(&chunks, before_c, after_c);
+            if after_p > before_p {
+                payload.fetch_add((after_p - before_p) as u64, Ordering::Release);
+            } else if before_p > after_p {
+                let _ = payload.fetch_update(Ordering::Release, Ordering::Acquire, |cur| {
+                    Some(cur.saturating_sub((before_p - after_p) as u64))
+                });
+            }
+            if after_a > before_a {
+                allocated.fetch_add((after_a - before_a) as u64, Ordering::Release);
+            } else if before_a > after_a {
+                let _ = allocated.fetch_update(Ordering::Release, Ordering::Acquire, |cur| {
+                    Some(cur.saturating_sub((before_a - after_a) as u64))
+                });
+            }
+        };
+
+        let update_ref = &update;
+        std::thread::scope(|scope| {
+            for w in 0..4u64 {
+                let shards = &shards;
+                scope.spawn(move || {
+                    for i in 0..400u64 {
+                        let k = key(w * 1000 + i);
+                        let mut s = shards[k.shard()].write().unwrap_or_else(|e| e.into_inner());
+                        let (bc, bp, ba) = (s.chunks.len(), s.payload_bytes, s.allocated_bytes);
+                        if s.limit != 128 {
+                            let _ = s.shrink_to(128);
+                        }
+                        s.insert(k, &[w as u8; 40]);
+                        update_ref(bc, s.chunks.len(), bp, s.payload_bytes, ba, s.allocated_bytes);
+                    }
+                });
+            }
+            for _ in 0..2 {
+                let shards = &shards;
+                scope.spawn(move || {
+                    for round in 0..200usize {
+                        let limit = if round % 3 == 0 { 0 } else { 64 };
+                        for shard in shards {
+                            let mut s = shard.write().unwrap_or_else(|e| e.into_inner());
+                            let (bc, bp, ba) = (s.chunks.len(), s.payload_bytes, s.allocated_bytes);
+                            let _ = s.shrink_to(limit);
+                            update_ref(bc, s.chunks.len(), bp, s.payload_bytes, ba, s.allocated_bytes);
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut expected_c = 0usize;
+        let mut expected_p = 0u64;
+        let mut expected_a = 0u64;
+        for shard in &shards {
+            let s = shard.read().unwrap_or_else(|e| e.into_inner());
+            expected_c += s.chunks.len();
+            expected_p += s.payload_bytes as u64;
+            expected_a += s.allocated_bytes as u64;
+            assert!(s.allocated_bytes >= s.payload_bytes);
+        }
+        assert_eq!(chunks.load(Ordering::Acquire), expected_c);
+        assert_eq!(payload.load(Ordering::Acquire), expected_p);
+        assert_eq!(allocated.load(Ordering::Acquire), expected_a);
+
+        // Drain all shards and confirm exact zero across all three counters.
+        for shard in &shards {
+            let mut s = shard.write().unwrap_or_else(|e| e.into_inner());
+            let (bc, bp, ba) = (s.chunks.len(), s.payload_bytes, s.allocated_bytes);
+            let _ = s.shrink_to(0);
+            update(bc, s.chunks.len(), bp, s.payload_bytes, ba, s.allocated_bytes);
+        }
+        assert_eq!(chunks.load(Ordering::Acquire), 0);
+        assert_eq!(payload.load(Ordering::Acquire), 0);
+        assert_eq!(allocated.load(Ordering::Acquire), 0);
     }
 }
