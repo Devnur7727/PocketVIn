@@ -491,6 +491,19 @@ impl<S: Structure, T: Table> Ledger<S, T> {
         }
     }
 
+    /// How many structures of these are kept only for what was built before they were replaced, dead, seen, and in lists.
+    pub(crate) fn retired_in(&self, of: impl Fn(&S) -> bool) -> [usize; 6] {
+        let recorded = self.recorded.values().flat_map(|r| &r.steps).filter(|s| matches!(s, Step::Built(_, s) if of(s))).count();
+        [
+            self.cache.retired.iter().filter(|(r, _)| of(&r.structure)).count(),
+            self.dead.iter().filter(|s| of(s)).count(),
+            self.cache.visible.values().filter(|r| of(&r.structure)).count(),
+            recorded,
+            self.pending.len(),
+            self.tops.iter().filter(|t| t.strong_count() != 0).count(),
+        ]
+    }
+
     pub(crate) fn visible(&self) -> usize {
         self.cache.visible.len()
     }

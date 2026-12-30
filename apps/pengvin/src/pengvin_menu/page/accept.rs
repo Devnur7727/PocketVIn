@@ -88,12 +88,15 @@ pub(super) fn dispatch(app: usize) {
         || focused_action(app),
         handle_action_hash,
     );
-    dispatch_focused_action(None, pengvin_hle::pop_settings_rename_press, || focused_save(app), save_names::rename_row);
+    dispatch_focused_action(None, pengvin_hle::pop_settings_rename_press, || focused_x(app), |action| {
+        if save_names::is_save_row(action) { save_names::rename_row(action) } else { mods::restore_hotkey(action) }
+    });
     dispatch_focused_action(None, pengvin_hle::pop_settings_delete_press, || focused_save(app), save_names::delete_row);
     let prompts = match focused_action(app) {
         Ok((target, _)) if save_names::is_save_row(target.action) => crate::pengvin_menu::menu::PROMPTS_SAVE_ROW,
         Ok((target, _)) if target.action == save_names::ACT_SAVE_GAME => crate::pengvin_menu::menu::PROMPTS_SAVE_GAME,
         Ok((target, _)) if target.action == save_names::ACT_START => crate::pengvin_menu::menu::PROMPTS_START,
+        Ok((target, _)) if mods::is_hotkey(target.action) => crate::pengvin_menu::menu::PROMPTS_KEY_ROW,
         _ => crate::pengvin_menu::menu::PROMPTS_NONE,
     };
     crate::pengvin_menu::menu::show_save_prompts(prompts, false);
@@ -103,6 +106,16 @@ pub(super) fn dispatch(app: usize) {
 fn focused_save(app: usize) -> Result<(SettingsAcceptTarget, u32), &'static str> {
     let focused = focused_action(app)?;
     if save_names::is_save_row(focused.0.action) { Ok(focused) } else { Err("no_save_focused") }
+}
+
+/// The focused row when X and F do something of ours there: they rename a save and give a key row its usual key.
+fn focused_x(app: usize) -> Result<(SettingsAcceptTarget, u32), &'static str> {
+    let focused = focused_action(app)?;
+    if save_names::is_save_row(focused.0.action) || mods::is_hotkey(focused.0.action) { Ok(focused) } else { Err("nothing_for_x") }
+}
+
+pub(super) fn capture_focused_x() -> Result<SettingsAcceptTarget, &'static str> {
+    focused_x(SETTINGS_ACCEPT_APP.load(Ordering::Acquire)).map(|(target, _)| target)
 }
 
 pub(super) fn capture_focused_save() -> Result<SettingsAcceptTarget, &'static str> {
@@ -136,7 +149,8 @@ fn check_action_page(app: usize) -> Result<(), &'static str> {
     if pengvin_runtime::mods::hotkey_capture_active() || pengvin_runtime::rebind::holds() {
         return Err("capturing_hotkey");
     }
-    if crate::pengvin_menu::menu::own_alert_open() {
+    // The title's own question too ("Restore default settings?"): its Yes also pressed the row under it.
+    if crate::pengvin_menu::menu::any_alert_open() {
         return Err("alert_open");
     }
     if sys::peek(app + SETTINGS_APP_STATE, 1).as_deref() != Some(&[SETTINGS_APP_ACTIVE])

@@ -1345,6 +1345,14 @@ pub struct VkMemoryOpaqueCaptureAddressAllocateInfo {
 }
 
 #[repr(C)]
+pub struct VkMemoryPriorityAllocateInfoEXT {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub priority: f32,
+}
+pub const VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT: VkStructureType = 1000238001;
+
+#[repr(C)]
 pub struct VkMemoryAllocateInfo {
     pub sType: VkStructureType,
     pub pNext: *const c_void,

@@ -156,6 +156,11 @@ fn main() {
             // Windows looks for free addresses from a start near 2 TiB, up to the end and then from below. Placing card memory
             // at the title's low addresses holds all others, and that one walk past 125 TiB took 8 to 16 seconds of each start.
             println!("cargo:rustc-link-arg-bin=pengvin=/HIGHENTROPYVA:NO");
+            // Taken from System32 by `own_dlls_windows.rs`, never from beside the program, where ReShade puts its own.
+            for dll in ["dxgi.dll", "opengl32.dll", "winmm.dll", "dwrite.dll"] {
+                println!("cargo:rustc-link-arg-bin=pengvin=/DELAYLOAD:{dll}");
+            }
+            println!("cargo:rustc-link-arg-bin=pengvin=delayimp.lib");
         } else {
             println!("cargo:rustc-link-arg-bin=pengvin=-Wl,--image-base,0x40000000000");
             println!("cargo:rustc-link-arg-bin=pengvin=-Wl,--stack,16777216");

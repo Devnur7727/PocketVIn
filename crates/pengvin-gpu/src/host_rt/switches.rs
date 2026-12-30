@@ -6,6 +6,7 @@ switch!(pub(super) TOPS_IN_PLACE = "dev.gpu.rt_tops_in_place", Nvidia, Live, "Re
 switch!(pub(super) WHOLE_DYNAMIC = "dev.gpu.rt_whole_dynamic", Nvidia, Live, "Never compacts the ray tracing structures of moving objects.");
 switch!(pub(super) SHARE_COPIES = "dev.gpu.rt_share_copies", Nvidia, Live, "Copies ray tracing structures without work on the card when they would not get smaller.");
 switch!(pub(super) COMPACT = "dev.gpu.rt_compact", Nvidia, Live, "Compacts the ray tracing structures of still objects.");
+switch!(pub(super) THIN_POOL = "dev.gpu.rt_thin_pool", Always, Live, "Gives memory back that ray tracing structures no longer use.");
 switch!(pub(super) KEEP_INDICES = "dev.gpu.rt_keep_indices", NvidiaAndNvk, Live, "Decodes the triangles of a moving object once.");
 switch!(pub(super) CARD_TABLE = "dev.gpu.rt_card_table", NvidiaAndNvk, Live, "Keeps the table of ray tracing structures in the card's memory.");
 switch!(pub(super) FAST_TRACE_TOPS = "dev.gpu.rt_fast_trace_tops", NvidiaAndNvk, Live, "Builds the scene's ray tracing structures for faster rays.");

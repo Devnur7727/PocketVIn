@@ -819,6 +819,28 @@ pub(super) fn act(hash: u32) -> bool {
     true
 }
 
+/// A row that holds a key: one of the Keyboard tab, or a mod's hotkey.
+pub(super) fn is_hotkey(action: u32) -> bool {
+    mod_hotkey_action_slot(action).is_some()
+}
+
+/// Gives the row its usual key.
+pub(super) fn restore_hotkey(action: u32) -> bool {
+    let Some(slot) = mod_hotkey_action_slot(action) else { return false };
+    if keys::shown() {
+        let is_reset = keys::reset_row(slot.action_id);
+        if is_reset {
+            sync_hotkeys_in_place();
+        }
+        return is_reset;
+    }
+    let is_reset = live().is_some_and(|mods| mods.reset_action_hotkey(slot.action_id, slot.device));
+    if is_reset {
+        sync_or_refresh_mods_tab();
+    }
+    is_reset
+}
+
 pub(super) fn restore_focused((sid, ptr, kind): (u32, usize, ItemKind), tag: &str) {
     if keys::shown() {
         if kind == ItemKind::Action

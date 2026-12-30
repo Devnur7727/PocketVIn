@@ -52,11 +52,32 @@ pub fn iso(at: libc::time_t) -> String {
     }
 }
 
+/// The day without a leading zero. Windows' own form of it: `%-d` is glibc's, and Windows ends the program over a
+/// form it does not know.
+#[cfg(unix)]
+const DATE: (&CStr, &CStr) = (c"%b %-d", c"%b %-d, %Y");
+#[cfg(windows)]
+const DATE: (&CStr, &CStr) = (c"%b %#d", c"%b %#d, %Y");
+
 /// "Dec 14" this year, "Dec 14, 2025" before it.
 pub fn date(at: libc::time_t) -> String {
-    if format(at, c"%Y") == format(now(), c"%Y") { format(at, c"%b %-d") } else { format(at, c"%b %-d, %Y") }
+    if format(at, c"%Y") == format(now(), c"%Y") { format(at, DATE.0) } else { format(at, DATE.1) }
 }
 
 pub fn journal(at: libc::time_t) -> String {
     format(at, c"%Y-%m-%d %H:%M:%S")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_form_is_one_the_system_knows() {
+        // 5 March 2020, midday UTC: a day of one figure, in another year, the same day in nearly every zone.
+        let at = 1_583_409_600;
+        assert_eq!(date(at), "Mar 5, 2020");
+        assert!(!date(now()).is_empty() && !date(now()).contains(','));
+        assert!(compact(at).starts_with("20200305-") && journal(at).starts_with("2020-03-05 ") && iso(at).starts_with("2020-03-05T"));
+    }
 }

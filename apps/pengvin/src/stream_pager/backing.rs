@@ -1482,6 +1482,19 @@ impl<V: Views> ProviderBacking<V> {
         idle.into_iter().map(|(&index, b)| Victim::Block(index, b.idle_since)).collect()
     }
 
+    /// Up to `limit` blocks in RAM that were used and have held nothing for a while, longest first; the `keep` used last stay.
+    pub(crate) fn spare_blocks(&self, keep: usize, limit: usize) -> Vec<Victim> {
+        let now = Instant::now();
+        let idle: Vec<Victim> = self.blocks.iter()
+            .filter(|(_, b)| {
+                b.live == 0 && b.used && !b.stuck && !b.homed && b.emptied.is_some_and(|t| now.saturating_duration_since(t) >= VRAM_IDLE)
+            })
+            .map(|(&index, b)| Victim::Block(index, b.idle_since))
+            .collect();
+        let n = idle.len().saturating_sub(keep).min(limit);
+        Victim::oldest(idle, n)
+    }
+
     pub(crate) fn strays(&self, limit: usize) -> Vec<Victim> {
         if !self.homed {
             return Vec::new();

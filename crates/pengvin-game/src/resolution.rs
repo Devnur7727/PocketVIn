@@ -1121,7 +1121,7 @@ mod tests {
         page.protect(0..code.len(), Access::ReadExecute).unwrap();
         // SAFETY: SysV passes the outputs in rdi/rsi and the floats in xmm0..2,
         // as at the patch site. The mapping stays executable through the calls.
-        let run: extern "C" fn(&mut u32, &mut u32, f32, f32, f32) =
+        let run: extern "sysv64" fn(&mut u32, &mut u32, f32, f32, f32) =
             unsafe { std::mem::transmute(page.addr()) };
         for output in [FOUR_K, (1920, 1080), (2560, 1440)] {
             for preset in Fsr4Preset::ALL {

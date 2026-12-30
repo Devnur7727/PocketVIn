@@ -90,7 +90,7 @@ fn shown_row(text: &str, row: &KeyRow, at: usize, capturing: bool) -> ModHotkeyR
         if !also.is_empty() {
             help.push(format!("Same key: {}. The game picks what fits the moment.", also.join(", ")));
         }
-        help.push("Select to change the key. Restore Default gives this row its usual key.".to_owned());
+        help.push("Select to change the key. Reset Key gives this row its usual key.".to_owned());
     }
     ModHotkeyRow {
         id: FIRST_ROW + at as u32,
@@ -153,7 +153,8 @@ pub(super) fn reset_row(action_id: u32) -> bool {
 }
 
 pub(super) fn reset_all() {
-    apply(DEFAULT_KEY_BINDS.to_owned());
+    let is_changed = apply(DEFAULT_KEY_BINDS.to_owned());
+    super::super::log(&format!("[PengVIn] key bindings: all back to the usual ones (changed={is_changed})"));
 }
 
 fn notice(text: &str) {

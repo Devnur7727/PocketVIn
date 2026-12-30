@@ -358,6 +358,7 @@ fn bad_read_handled_by_its_frame() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "our dispatcher is for Linux: Windows has its own")]
 fn an_access_violation_in_title_code_reaches_its_frame_handler() {
     passed(own_process("seh::tests::an_access_violation_in_title_code_reaches_its_frame_handler", bad_read_handled_by_its_frame));
 }

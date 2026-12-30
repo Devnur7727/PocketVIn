@@ -239,10 +239,19 @@ pub fn discover(root: &Path) -> PackagePlan {
     scan(root, &entries, &load_state(root))
 }
 
+/// The title's own folder chosen as the mods folder: of its many folders and libraries, only packages are mods.
+fn is_titles_folder(entries: &[fs::DirEntry]) -> bool {
+    entries.iter().any(|entry| entry.file_name().eq_ignore_ascii_case("MicrosoftGame.Config"))
+}
+
 fn scan(root: &Path, entries: &[fs::DirEntry], state: &StateFile) -> PackagePlan {
     let mut all = Vec::new();
+    let titles_own = is_titles_folder(entries);
     for entry in entries {
         let name = entry.file_name();
+        if titles_own && !entry.path().join("mod.toml").exists() {
+            continue;
+        }
         if name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
@@ -407,7 +416,8 @@ pub fn inventory(root: &Path) -> Result<Vec<ModFile>> {
     let known: HashSet<_> = plan.all.iter().map(|item| {
         if item.dir == root { item.library.as_deref().unwrap_or(root) } else { &item.dir }
     }).collect();
-    let extras = entries.into_iter().filter_map(|entry| {
+    let titles_own = is_titles_folder(&entries);
+    let extras = entries.into_iter().filter(|_| !titles_own).filter_map(|entry| {
         let name = entry.file_name();
         let bytes = name.as_encoded_bytes();
         if bytes.starts_with(b".") { return None; }
@@ -750,9 +760,30 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("mod.toml"), manifest).unwrap();
         if let Some(lib) = lib_name {
+            #[cfg(windows)]
+            let lib = library_name::platform_name(lib);
             fs::write(dir.join(lib), b"").unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn the_titles_own_folder_lists_only_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_package(tmp.path(), "real", "name = 'Real'\nlibrary = 'lib.so'\nenabled = true\n", Some("lib.so"));
+        fs::create_dir_all(tmp.path().join("data")).unwrap();
+        for file in ["XCurl.dll", "data/Party.dll"] {
+            fs::write(tmp.path().join(file), b"").unwrap();
+        }
+        let listed = || {
+            let mut names: Vec<_> = inventory(tmp.path()).unwrap().into_iter().map(|m| (m.mod_id, m.windows)).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(listed(), [(None, true), (None, true), (Some("real".to_owned()), false)]);
+        fs::write(tmp.path().join("MicrosoftGame.Config"), b"").unwrap();
+        assert_eq!(listed(), [(Some("real".to_owned()), false)]);
+        assert_eq!(load_ids(&discover(tmp.path())), ["real"]);
     }
 
     fn find_mod<'a>(plan: &'a PackagePlan, id: &str) -> &'a DiscoveredMod {

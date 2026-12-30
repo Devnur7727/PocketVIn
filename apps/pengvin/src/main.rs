@@ -20,6 +20,8 @@ mod inspect;
 mod install;
 #[cfg(windows)]
 mod launch_windows;
+#[cfg(windows)]
+mod own_dlls_windows;
 mod light;
 mod key_rows;
 mod logging;
@@ -337,6 +339,8 @@ fn main() -> ExitCode {
 }
 
 fn started() -> ExitCode {
+    #[cfg(windows)]
+    own_dlls_windows::load();
     #[cfg(all(windows, feature = "launcher"))]
     if std::env::args_os().nth(1).is_some_and(|command| command == pengvin_gui::picker::HELPER) {
         pengvin_gui::picker::serve();
@@ -383,6 +387,8 @@ fn started() -> ExitCode {
     #[cfg(windows)]
     pengvin_core::driver_cache::prepare();
     let _logging = crate::logging::init();
+    #[cfg(windows)]
+    own_dlls_windows::say();
     #[cfg(feature = "launcher")]
     if window.is_some() {
         let prefs = gui::preferences::Preferences::load().ok();

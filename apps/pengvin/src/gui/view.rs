@@ -833,14 +833,16 @@ pub fn checks(snapshot: &Snapshot) -> Vec<CheckItem> {
             Note::Rebar(_) => continue,
             Note::Files(..) => continue,
             Note::DamagedFiles(files, _) => match files.as_slice() {
-                [only] => {
-                    let name = only.rsplit('/').next().unwrap_or(only);
-                    checks.push(check(
-                        name,
-                        en("Damaged or incomplete. Restore it from the original files.").to_owned(),
-                        Mark::Note,
-                        CheckAction::None,
-                    ));
+                // A few by name: the player has to know which to copy again.
+                few if few.len() <= 4 => {
+                    for file in few {
+                        checks.push(check(
+                            file.rsplit('/').next().unwrap_or(file),
+                            en("Damaged or incomplete. Restore it from the original files.").to_owned(),
+                            Mark::Note,
+                            CheckAction::None,
+                        ));
+                    }
                     continue;
                 }
                 many => {

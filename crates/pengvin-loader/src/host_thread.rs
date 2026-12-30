@@ -21,6 +21,27 @@ mod tests {
 
     type BigFrame = unsafe extern "win64" fn() -> usize;
 
+    #[cfg(windows)]
+    fn big_frame() -> BigFrame {
+        unsafe extern "system" {
+            fn VirtualAlloc(at: *mut std::ffi::c_void, len: usize, kind: u32, access: u32) -> *mut std::ffi::c_void;
+            fn VirtualProtect(at: *mut std::ffi::c_void, len: usize, access: u32, before: *mut u32) -> i32;
+        }
+        const RESERVE_AND_COMMIT: u32 = 0x3000;
+        const READ_AND_WRITE: u32 = 0x04;
+        const EXECUTE_AND_READ: u32 = 0x20;
+        // SAFETY: a fresh page, written, then made executable and read-only.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null_mut(), 4096, RESERVE_AND_COMMIT, READ_AND_WRITE);
+            assert!(!page.is_null());
+            std::ptr::copy_nonoverlapping(BIG_FRAME.as_ptr(), page.cast::<u8>(), BIG_FRAME.len());
+            let mut before = 0;
+            assert_ne!(VirtualProtect(page, 4096, EXECUTE_AND_READ, &mut before), 0);
+            std::mem::transmute::<*mut std::ffi::c_void, BigFrame>(page)
+        }
+    }
+
+    #[cfg(not(windows))]
     fn big_frame() -> BigFrame {
         // SAFETY: a fresh anonymous page, written, then made executable and read-only.
         unsafe {
@@ -59,6 +80,10 @@ mod tests {
         let f = big_frame();
         let title = pengvin_win32::thread::spawn_title_thread("host thread test", 0, move || {
             let (low, high) = stack();
+            // Windows' own limit is the lowest page in use so far.
+            #[cfg(windows)]
+            assert!((low..high).contains(&stack_limit()), "the title thread's limit is in its own stack");
+            #[cfg(not(windows))]
             assert_eq!(stack_limit(), low, "the title thread's TEB has its own stack's limit");
             let host = pengvin_win32::thread::spawn_with_teb(pengvin_linux::thread::Class::Present, "pengvin-test", 0, move || {
                 let (low, high) = stack();

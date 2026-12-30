@@ -3,6 +3,7 @@
 pub mod controls;
 mod drill;
 mod exclusive;
+mod foot_turn;
 mod listen;
 mod partial;
 mod screen;
@@ -90,6 +91,11 @@ impl Relay {
     }
 
     fn send(self, source: u32, kind: u32, value: f32) {
+        foot_turn::heard(source, kind, value);
+        self.tell(source, kind, value);
+    }
+
+    fn tell(self, source: u32, kind: u32, value: f32) {
         let event = Event::pad(source, kind, value);
         controls::sent(&event);
         self.forward(&event);
@@ -112,6 +118,7 @@ fn relay_target() -> Option<Relay> {
 static PENDING: Mutex<Vec<Event>> = Mutex::new(Vec::new());
 
 fn queue(source: u32, kind: u32, value: f32) {
+    foot_turn::heard(source, kind, value);
     lock(&PENDING).push(Event::pad(source, kind, value));
 }
 
@@ -2289,6 +2296,8 @@ pub fn give_back_pad_device() {
 /// with the keys in the reading too, the pad stays in use. Axes only: a value given twice is the
 /// same value, a button pressed twice is two presses.
 pub fn held_axes() -> [f32; 6] {
+    // On the title's own thread: its event handler faults on ours when its lock is taken.
+    foot_turn::step(Instant::now());
     let mut axes = keys_axes(capture());
     // The typing test's triggers go in the reading only, as the hotwiring taps' stick does: the
     // title reads the pad's reading while the pad is the device in use.
@@ -3835,8 +3844,14 @@ fn native_key(me: Relay, key: u32, kind: u32, route: Capture) {
             value
         } else if in_veh && source == 0x3010 {
             lock(&STEER_RAMP).set_target(value, Instant::now())
-        } else if on_foot && !route.hotwire && WALKING.load(Relaxed) && is_left_stick(source) {
-            value * WALK_SCALE
+        } else if on_foot && !route.hotwire && is_left_stick(source) {
+            let value = if WALKING.load(Relaxed) { value * WALK_SCALE } else { value };
+            if foot_turn::on(route) {
+                // The key's own event follows this one, as it must ([`PENDING`]).
+                foot_turn::aim(source, value, Instant::now()).into_iter().for_each(|(source, value)| me.tell(source, 3, value));
+                return;
+            }
+            value
         } else {
             value
         };
@@ -3935,6 +3950,9 @@ impl KeyHolds<'_> {
         *self.radio = RadioZ::Idle;
         *self.camera = CameraKey::Idle;
         *self.wheel = None;
+        // Left on, the next wheel counted as the weapon wheel too: the radio opened with the left arrow then took no mouse,
+        // and a weapon wheel opened anew was thought to be on its last page.
+        WEAPON_WHEEL.store(false, Relaxed);
         for p in &self.gestures.held {
             if let Press::Sources { own: Some(code), .. } = p.press {
                 emit(code, 11, 0.0);

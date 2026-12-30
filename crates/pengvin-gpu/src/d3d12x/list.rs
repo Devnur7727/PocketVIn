@@ -120,6 +120,35 @@ enum Writer {
 
 static UPLOAD_FREE_SLABS: [Mutex<Vec<(usize, usize)>>; 2] = [const { Mutex::new(Vec::new()) }; 2];
 
+/// Memory of the card's for one frame's lists of fog, some 20 MB at 1440p. It goes back once the card is done with the
+/// command buffer that holds it, not when the title resets the allocator: that comes only as the allocator's turn does, and
+/// with many of them the lists of all the frames between filled the addresses below 4 GiB.
+#[derive(Default)]
+struct Loan(Vec<(usize, usize)>);
+
+static LENT_BACK: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+impl Loan {
+    fn take(&mut self, bytes: usize) -> u64 {
+        let need = bytes.max(16).next_multiple_of(pengvin_linux::mem::PAGE);
+        let back = {
+            let mut free = LENT_BACK.lock().unwrap_or_else(|e| e.into_inner());
+            let least = (0..free.len()).filter(|&at| free[at].1 >= need).min_by_key(|&at| free[at].1);
+            least.map(|at| free.swap_remove(at))
+        };
+        let Some(slab) = back.or_else(|| alloc_upload_slab(&UPLOAD_ARENA, need)) else { return 0 };
+        crate::um::used("lists of fog", slab.0 as u64, slab.1 as u64);
+        self.0.push(slab);
+        slab.0 as u64
+    }
+}
+
+impl Drop for Loan {
+    fn drop(&mut self) {
+        LENT_BACK.lock().unwrap_or_else(|e| e.into_inner()).append(&mut self.0);
+    }
+}
+
 macro_rules! warn_once {
     ($what:expr $(,)?) => {{
         static SEEN: std::sync::Once = std::sync::Once::new();
@@ -165,7 +194,7 @@ pub(super) mod stock;
 include!("c2_draw.rs");
 
 pub(crate) use commands::{Records, report_refused};
-use deferred::DrawCall;
+pub(super) use deferred::DrawCall;
 use plan::Memory;
 
 #[derive(Default)]
@@ -280,11 +309,10 @@ impl Slabs {
         self.free.extend(self.used.drain(..).map(|(base, cap, _)| (base, cap)));
     }
 
-    /// Hands the large slabs to every allocator. The title records a pass on another allocator each frame: each kept its
-    /// own set of the full-resolution fog's lists, until the addresses below 4 GiB were used up.
-    fn share_large(&mut self, global: &Mutex<Vec<(usize, usize)>>) {
-        if self.free.iter().any(|&(_, cap)| cap > UPLOAD_CHUNK) {
-            global.lock().unwrap_or_else(|e| e.into_inner()).extend(self.free.extract_if(.., |&mut (_, cap)| cap > UPLOAD_CHUNK));
+    /// Hands the slabs of the usual size and above to every allocator, so that none keeps a set of its own.
+    fn share(&mut self, global: &Mutex<Vec<(usize, usize)>>) {
+        if self.free.iter().any(|&(_, cap)| cap >= UPLOAD_CHUNK) {
+            global.lock().unwrap_or_else(|e| e.into_inner()).extend(self.free.extract_if(.., |&mut (_, cap)| cap >= UPLOAD_CHUNK));
         }
     }
 
@@ -368,7 +396,7 @@ extern "win64" fn allocator_reset(this: This) -> HRESULT {
     p.hits.clear();
     for (slabs, free) in p.uploads.iter_mut().zip(&UPLOAD_FREE_SLABS) {
         slabs.reset();
-        slabs.share_large(free);
+        slabs.share(free);
     }
     S_OK
 }
@@ -4015,6 +4043,7 @@ impl CommandList {
         let image = target.native?;
         let viewport = self.viewports[0];
         let table = self.graphics_user[8];
+        super::floating_ui::note_hud(pso, viewport, table, self.vertex_buffers[0], call);
         match call {
             DrawCall::Indexed { instances: 1, .. } | DrawCall::Vertices { instances: 1, .. } => {}
             _ => return None,

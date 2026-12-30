@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use super::deferred::DrawCall;
-use super::{CommandList, PipelineRef, RootPlan, UNRESOLVED, USER_DATA};
-use crate::d3d12x::{RootLayout, backend};
+use super::{CommandList, Loan, PipelineRef, RootPlan, UNRESOLVED, USER_DATA};
+use crate::d3d12x::{RootLayout, backend, sync};
 use crate::d3d12x::pipeline::PipelineState;
 use crate::external::every::{self, OTHERS, Others, Step, Tables};
 use crate::external::rr::Role;
@@ -138,7 +138,10 @@ impl CommandList {
         self.rest_begun();
         let (cmd, tables) = (self.cmd, [self.compute_user[GLOBAL], self.compute_user[PASS]]);
         let list = std::cell::RefCell::new(&mut *self);
-        let laid = crate::external::lay_fog(cmd, tables, |bytes| list.borrow_mut().transient(bytes), |bytes| list.borrow_mut().gpu_output(bytes));
+        let mut loan = Loan::default();
+        let laid = crate::external::lay_fog(cmd, tables, |bytes| list.borrow_mut().transient(bytes), |bytes| loan.take(bytes));
+        // Refused or not: what is recorded already uses it.
+        sync::hold(cmd, loan);
         let [global, pass] = match laid {
             Ok(tables) => tables,
             Err(why) => {
@@ -163,7 +166,10 @@ impl CommandList {
         let tables = tables(passes).ok_or("not all of its passes are there")?;
         let cmd = self.cmd;
         let list = std::cell::RefCell::new(&mut *self);
-        let mut others = Others::new(cmd, tables, |bytes| list.borrow_mut().transient(bytes), |bytes| list.borrow_mut().gpu_output(bytes))?;
+        let mut loan = Loan::default();
+        let others = Others::new(cmd, tables, |bytes| list.borrow_mut().transient(bytes), |bytes| loan.take(bytes));
+        sync::hold(cmd, loan);
+        let mut others = others?;
         // All tables first: a pass that is refused halfway would leave a picture of two frames.
         let mut again = Vec::with_capacity(passes.len());
         for noted in passes.iter().filter(|noted| noted.step != Step::Choose) {

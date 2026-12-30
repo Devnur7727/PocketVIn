@@ -25,11 +25,11 @@
 
 ## About & Transparency
 
-**PocketVIn** is an experimental, open-source (`GPL-3.0-or-later`) fork of **[WingVIn](https://oak.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho)** (`v0.1.19` @ `12f49f4`) and **[PengVIn](https://oak.radicle.garden/z2K8fticzSEZb5PF9YDFk2GHY3V3b)**.
+**PocketVIn** is an experimental, open-source (`GPL-3.0-or-later`) fork of **[WingVIn](https://oak.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho)** (synced through `v0.1.21` @ `602a0a2`) and **[PengVIn](https://oak.radicle.garden/z2K8fticzSEZb5PF9YDFk2GHY3V3b)**.
 
 - Contains **no title files or proprietary assets** — runs only a user-supplied dump.
 - It is an **independent experimental fork**: please do **not** report PocketVIn issues to PengVIn or WingVIn maintainers.
-- Focuses strictly on **core engine execution** (unified memory / zero-copy, cache/reserve budgets, single-L3 CPU & shared-TDP scheduling, frame pacing, submission, and native RDNA 2/3 shaders) **without lowering graphics settings**.
+- Focuses strictly on **core engine execution** (unified memory / zero-copy, cache/reserve budgets, single-L3 CPU & shared-TDP scheduling, frame pacing, submission, and native RDNA 2/3 shaders) **without lowering graphics settings**. (An optional manual preset, `graphics.preset = "handheld_low"`, is available only if you explicitly choose it.)
 
 ## Target Hardware (AMD Handheld APUs Only)
 
@@ -42,9 +42,12 @@ Capability-based scaling also covers 24 GB / 32 GB AMD APUs. NVIDIA/NVK/Nouveau/
 
 ## Current Status
 
-- [x] `crates/pengvin-apu/` — zero-dep profile, explicit `DetectionState`, UMA `MemoryCoordinator` with hysteresis, adaptive worker/spin/linger helpers, and unit tests
-- [x] Double-green CI (`ubuntu-latest` + `windows-latest`) on `pengvin-apu` tests and `cargo check` across modified core crates
-- [x] Independent opt-in switches for memory, DirectStorage, topology, worker pool, spin/linger/pacing, compiler permit cap, and diagnostics (`POCKETVIN_DIAGNOSTICS=1`)
+- [x] `crates/pengvin-apu/` — zero-dep profile, explicit `DetectionState`, UMA `MemoryCoordinator` with hysteresis, `ProfileMode::Off` guard, adaptive worker/spin/linger helpers, and unit tests
+- [x] Synced with upstream **WingVIn v0.1.21 (`602a0a2`)** — includes Windows single-count iGPU `shared_memory` fix, `WINDOWS_SHARE_LEFT` (256 MiB) margin, `host_rt` RT-slab compaction, `VK_EXT_memory_priority`, `make_placed` race fix, `light_probes` GI fix, fog command-list fix, RAM-aware `dstorage` read-ahead, and updated Windows `mesa.patch` (auto-updater endpoints cleared so PocketVIn is never overwritten by stock WingVIn builds)
+- [x] Fixed RDNA generation detection for 4 handheld AMD PCI IDs (`0x163F` / `0x1435` → RDNA 2, `0x15C8` / `0x1901` → RDNA 3) + regression test covering all 9 `MenuFacts::handheld()` IDs
+- [x] Optional explicit user-selectable `graphics.preset = "handheld_low"` (`Preset::HandheldLow`) — default preset unchanged
+- [x] Independent opt-in switches for memory, DirectStorage, topology, worker pool, spin/linger/pacing, compiler permit cap, and lock-free diagnostics (`POCKETVIN_DIAGNOSTICS=1`, `ExtraDiagStats`)
+- [x] Expanded CI workflow (`ubuntu-latest` + `windows-latest`) covering `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, core-crate `cargo check`, candidate `GFX11` shader builds, and Linux `card::tests` / `host::tests`
 - [x] Upstream WingVIn v0.1.19 Linux compile fix (`speed_log.rs` `own_driver` cfg guard)
 - [x] Source-verified architecture docs under [`docs/architecture/`](docs/architecture/README.md)
 - [ ] Real handheld hardware benchmarking & promoting verified winners to default-ON
@@ -79,6 +82,8 @@ See [patches/windows/README.md](patches/windows/README.md) for building `vulkan_
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) & [docs/PROJECT_RULES.md](docs/PROJECT_RULES.md) — strict engineering & scope rules
+- [docs/BASELINE.md](docs/BASELINE.md) & [docs/ROADMAP_STATUS.md](docs/ROADMAP_STATUS.md) — current commit/CI baseline and M0–M18 milestone status
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — complete `POCKETVIN_*` env-var & `handheld_low` preset reference
 - [docs/architecture/README.md](docs/architecture/README.md) — full source-verified codebase map
 - [docs/HANDHELD_ENGINE_PLAN.md](docs/HANDHELD_ENGINE_PLAN.md) — core engine optimization plan
 - [docs/HANDHELD_BENCHMARK_GUIDE.md](docs/HANDHELD_BENCHMARK_GUIDE.md) — reproducible A/B testing guide
@@ -87,7 +92,7 @@ See [patches/windows/README.md](patches/windows/README.md) for building `vulkan_
 
 ## Branches
 
-- **`handheld/core-engine`** *(default)* — active PocketVIn development
+- **`handheld/core-engine`** *(default)* — active PocketVIn development (upstream fixes synced through WingVIn `v0.1.21` @ `602a0a2`)
 - **`main`** — clean imported base of upstream WingVIn v0.1.19 (`12f49f4577ebb15386f9021e3c7775c4697507d4`)
 
 ## Credits

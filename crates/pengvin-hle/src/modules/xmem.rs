@@ -376,20 +376,50 @@ fn combined_at(at: usize) -> bool {
 /// False for a heap in the [`pengvin_gpu::um::host_window`] the card cannot reach there: its
 /// pool, if one was made, is gone, and the caller places it again.
 fn back(at: usize, size: usize, combined: bool) -> bool {
-    // AMD's Windows driver gives card memory in whole MiB only: the odd end is a pool of its own, copied to the card.
-    const WHOLE: usize = 1 << 20;
-    const LEAST: usize = 64 << 20;
-    let end = size % WHOLE;
-    if cfg!(windows) && combined && size >= LEAST && end != 0 && pengvin_gpu::um::host_window().is_none() {
-        let head = size - end;
-        ENDS.lock().unwrap_or_else(|e| e.into_inner()).insert(at, at + head);
-        return back_with(at, head, combined, true) && back_with(at + head, end, combined, false);
+    if cfg!(windows) && combined && pengvin_gpu::um::host_window().is_none() {
+        let pieces = pieces(size, piece_bytes());
+        if pieces.len() > 1 {
+            let bases = pieces.iter().skip(1).map(|piece| at + piece.0).collect();
+            PIECES.lock().unwrap_or_else(|e| e.into_inner()).insert(at, bases);
+            return pieces.into_iter().fold(true, |all, (from, len, whole)| back_with(at + from, len, combined, whole) && all);
+        }
     }
     back_with(at, size, combined, true)
 }
 
-/// The ends of requests backed in two pools: base of the request, base of its end.
-static ENDS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+/// Windows moves a whole allocation off a card that is full, and finds no place for 700 MB in one piece again: the
+/// title then stands still or runs at a third of its speed. So a large request is made of pieces it can move singly.
+const PIECE: usize = 64 << 20;
+
+/// (Test) `PENGVIN_TEST_PIECE_MIB=<n>`: pieces of so many MiB; 0 keeps every request whole.
+fn piece_bytes() -> usize {
+    static ASKED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let asked = std::env::var("PENGVIN_TEST_PIECE_MIB").ok().and_then(|mib| mib.parse::<usize>().ok());
+        asked.map_or(PIECE, |mib| if mib == 0 { usize::MAX } else { (mib << 20).max(PIECE) })
+    })
+}
+
+/// The `(offset, bytes, whole)` a request is backed in. AMD's Windows driver gives card memory in whole MiB only: the
+/// odd end is a pool of its own, copied to the card. The others are no smaller than such memory may be.
+fn pieces(size: usize, piece: usize) -> Vec<(usize, usize, bool)> {
+    const WHOLE: usize = 1 << 20;
+    const LEAST: usize = 64 << 20;
+    if size < LEAST {
+        return vec![(0, size, true)];
+    }
+    let end = size % WHOLE;
+    let head = size - end;
+    let count = (head / piece).max(1);
+    let mut out: Vec<_> = (0..count).map(|i| (i * piece, if i + 1 == count { head - i * piece } else { piece }, true)).collect();
+    if end != 0 {
+        out.push((head, end, false));
+    }
+    out
+}
+
+/// The requests backed in more than one pool: base of the request, bases of its further pieces.
+static PIECES: Mutex<BTreeMap<usize, Vec<usize>>> = Mutex::new(BTreeMap::new());
 
 fn back_with(at: usize, size: usize, combined: bool, whole: bool) -> bool {
     let in_window = pengvin_gpu::um::host_window().is_some_and(|window| window.heaps.contains(&at));
@@ -445,9 +475,9 @@ fn back_with(at: usize, size: usize, combined: bool, whole: bool) -> bool {
 }
 
 fn unback(at: usize) {
-    let end = ENDS.lock().unwrap_or_else(|e| e.into_inner()).remove(&at);
-    if let Some(end) = end {
-        unback(end);
+    let pieces = PIECES.lock().unwrap_or_else(|e| e.into_inner()).remove(&at);
+    for piece in pieces.into_iter().flatten() {
+        unback(piece);
     }
     let Some((size, id)) = BACKED.lock().unwrap_or_else(|e| e.into_inner()).remove(&at) else {
         return;
@@ -2089,6 +2119,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "title memory has no pages on Windows without a card's pools: only a running game has them")]
     fn every_block_is_in_the_window() {
         let (window, end) = pengvin_gpu::um::SPACE;
         for (size, field) in [(0, 0), (0x100, 8), (PAGE - 1, 0x10), (PAGE, 4), (0x100, 23), (PAGE, 23)] {
@@ -2105,6 +2136,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "title memory has no pages on Windows without a card's pools: only a running game has them")]
     fn virtual_alloc_meets_console_constraints() {
         const GPU_READ_WRITE: u32 = 0x2000;
         let p = XMemVirtualAlloc(
@@ -2246,5 +2278,34 @@ mod tests {
         assert_eq!(query(part).host.AllocationBase, p);
         assert_eq!(query(p).host.RegionSize, size);
         assert_eq!(title_virtual_free(p, 0, MEM_RELEASE), 1);
+    }
+}
+
+#[cfg(test)]
+mod piece_tests {
+    use super::pieces;
+
+    const MIB: usize = 1 << 20;
+
+    #[test]
+    fn a_small_request_stays_whole() {
+        assert_eq!(pieces(63 * MIB + 4096, 64 * MIB), [(0, 63 * MIB + 4096, true)]);
+        assert_eq!(pieces(100 * MIB, 64 * MIB), [(0, 100 * MIB, true)]);
+    }
+
+    #[test]
+    fn a_large_request_is_covered_without_gaps_by_pieces_the_driver_takes() {
+        for size in [64 * MIB, 128 * MIB, 704 * MIB, 704 * MIB + 0x9000, 191 * MIB + 4096] {
+            let made = pieces(size, 64 * MIB);
+            let mut at = 0;
+            for &(from, len, whole) in &made {
+                assert_eq!(from, at);
+                assert!(!whole || len >= 64 * MIB && len % MIB == 0);
+                at += len;
+            }
+            assert_eq!(at, size);
+        }
+        assert_eq!(pieces(704 * MIB, 64 * MIB).len(), 11);
+        assert_eq!(pieces(704 * MIB, usize::MAX).len(), 1);
     }
 }

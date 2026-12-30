@@ -91,7 +91,7 @@ Measurements below were made on a Radeon RX 7800 XT unless another card is named
 
 ### Updates and packaging
 
-- **Updates** come from a public Radicle project over HTTPS, without Radicle or a key on the player's PC. The file list is signed (Ed25519); replaced files are kept for going back. `crates/pengvin-update`, `scripts/publish-update-windows.sh`. Two channels, Stable and Nightly (Updates page): a nightly is in the same project under `nightly/` and only offered to those who chose it.
+- **Updates** come over HTTPS from the project's releases on Gtahub, or from its Radicle project when that does not answer or has nothing newer, without Radicle or a key on the player's PC. The file list is signed (Ed25519); replaced files are kept for going back. `crates/pengvin-update`, `scripts/publish-update-windows.sh`. Two channels, Stable and Nightly (Updates page): a nightly is in the same project under `nightly/` and only offered to those who chose it.
 - **Updates that cannot finish** wait for a virus scanner, then put the old version back. If the launcher cannot open, it says why and keeps it in `logs/launcher.txt`.
 - **Build and source:** `build-windows.ps1`, `Cargo.toml`, `Cargo.lock`, `.gitattributes`, `README.md`, `patches/windows`.
 

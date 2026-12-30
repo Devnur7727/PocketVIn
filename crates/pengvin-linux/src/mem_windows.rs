@@ -2393,7 +2393,7 @@ pub fn make_placed<M>(at: usize, len: usize, mut make: impl FnMut() -> Option<(u
         let held = hold_others(at, len, &ours);
         let walked = started.elapsed();
         // Until this is over other threads wait for memory of theirs: one that came between had the title's address.
-        let _gap = crate::gap::Gap::open();
+        let gap = crate::gap::Gap::open();
         // SAFETY: the table's own placeholder, which shows nothing.
         if unsafe { winapi::VirtualFree(at as *mut c_void, 0, winapi::MEM_RELEASE) } == 0 {
             return Err(Refused::kernel());
@@ -2405,6 +2405,9 @@ pub fn make_placed<M>(at: usize, len: usize, mut make: impl FnMut() -> Option<(u
                     tracing::info!(at = format_args!("{at:#x}"), mb = len >> 20, held = held.0.len(), elsewhere = elsewhere.len(), walk_us = walked.as_micros() as u64, all_us = started.elapsed().as_micros() as u64, others_waited = ?crate::gap::waits(), "card memory mapped at the title's address");
                     t.lent.insert(at, len);
                     LENT.store(t.lent.len(), Ordering::Release);
+                    // Given back while the others still wait: let go first, their calls ran into a row of ours.
+                    drop(held);
+                    drop(gap);
                     return Ok(memory);
                 }
                 Some((_, memory)) => {

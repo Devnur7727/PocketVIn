@@ -56,6 +56,33 @@ struct AsSlab {
     used_bytes: u64,
     /// Card-pool slab that fell back to system memory under VRAM pressure.
     spilled: bool,
+    /// Its structures are being moved out, so nothing new goes in and it goes once it is empty.
+    leaving: bool,
+    /// Something in it could not be moved, so it is left alone for [`THIN_AGAIN`].
+    stuck: Option<Instant>,
+}
+
+/// Slabs are given back only when nothing is left in them, and a few structures that stay kept each: a pool that had
+/// grown to 1600 MiB for 500 MiB of structures. This much may lie empty before the thinnest slab is moved out of.
+const THIN_FROM: u64 = 96 << 20;
+const THIN_AGAIN: Duration = Duration::from_secs(20);
+
+/// (Test) `PENGVIN_TEST_THIN_MIB=<n>`: slabs are moved out of from so much emptiness on.
+fn thin_from() -> Option<u64> {
+    static ASKED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var("PENGVIN_TEST_THIN_MIB").ok()?.parse::<u64>().ok().map(|mib| mib << 20))
+}
+
+/// The slab to move out of next, of `(id, used, bytes, may be moved out of)`: the emptiest, if much of the pool lies
+/// empty and what it holds fits into the gaps of the others with room to spare.
+fn thinnest(slabs: impl Iterator<Item = (u64, u64, u64, bool)> + Clone) -> Option<u64> {
+    let (used, bytes) = slabs.clone().fold((0, 0), |(used, bytes), slab| (used + slab.1, bytes + slab.2));
+    let empty = bytes - used;
+    if empty < thin_from().unwrap_or(THIN_FROM.max(used / 8)) {
+        return None;
+    }
+    let (id, held, size, _) = slabs.filter(|slab| slab.3 && slab.1 != 0).min_by_key(|slab| slab.1)?;
+    (held <= size / 8 * if thin_from().is_some() { 7 } else { 5 } && empty - (size - held) >= held * 2).then_some(id)
 }
 
 struct AsSlabPoolInner {
@@ -194,7 +221,7 @@ impl AsSlabPoolInner {
         }
 
         let mut best: Option<(usize, usize, bool, u64, u64)> = None;
-        for (si, slab) in inner.slabs.iter().enumerate() {
+        for (si, slab) in inner.slabs.iter().enumerate().filter(|(_, slab)| !slab.leaving) {
             for (fi, &(_, len)) in slab.free.iter().enumerate() {
                 if len >= alloc_size {
                     let better = match best {
@@ -249,6 +276,8 @@ impl AsSlabPoolInner {
             free,
             used_bytes: alloc_size,
             spilled,
+            leaving: false,
+            stuck: None,
         });
         Ok(AsBacking::Slab {
             ram,
@@ -288,9 +317,9 @@ impl AsSlabPoolInner {
         }
 
         if slab.used_bytes == 0 {
-            let spilled = slab.spilled;
+            let goes = slab.spilled || slab.leaving;
             let empty_count = self.slabs.iter().filter(|s| !s.spilled && s.used_bytes == 0).count();
-            if spilled || empty_count > 1 {
+            if goes || empty_count > 1 {
                 let dead = self.slabs.swap_remove(si);
                 self.total_slab_bytes = self.total_slab_bytes.saturating_sub(dead.buf.size);
                 return Some(dead.buf);
@@ -368,6 +397,38 @@ impl AsSlabPool {
         if !gone.is_empty() {
             crate::d3d12x::sync::retire_submitted(gone);
         }
+    }
+
+    /// The slab to move out of next, closed for new structures from here on.
+    pub(super) fn close_thinnest(&self) -> Option<u64> {
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let may = |slab: &AsSlab| !slab.leaving && !slab.spilled && slab.stuck.is_none_or(|since| since.elapsed() >= THIN_AGAIN);
+        let id = thinnest(inner.slabs.iter().map(|slab| (slab.id, slab.used_bytes, slab.buf.size, may(slab))))?;
+        let slab = inner.slabs.iter_mut().find(|slab| slab.id == id)?;
+        (slab.leaving, slab.stuck) = (true, None);
+        Some(id)
+    }
+
+    /// What is used of the slab.
+    pub(super) fn slab_used(&self, id: u64) -> u64 {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).slabs.iter().find(|slab| slab.id == id).map_or(0, |slab| slab.used_bytes)
+    }
+
+    /// Whether the slab still stands.
+    pub(super) fn has_slab(&self, id: u64) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).slabs.iter().any(|slab| slab.id == id)
+    }
+
+    /// Opens a slab again that could not be emptied.
+    pub(super) fn open_again(&self, id: u64) {
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slab) = inner.slabs.iter_mut().find(|slab| slab.id == id) {
+            (slab.leaving, slab.stuck) = (false, Some(Instant::now()));
+        }
+    }
+
+    pub(super) fn holds(&self, id: u64, structure: &OwnedAs) -> bool {
+        matches!(&structure._backing, AsBacking::Slab { pool, slab_id, .. } if *slab_id == id && Arc::ptr_eq(pool, &self.0))
     }
 
     pub fn stats(&self) -> (usize, u64) {
@@ -1315,4 +1376,37 @@ pub fn make_staging_ring(ctx: &'static VkContext) -> DeviceRing {
         STAGING_CHUNK_BYTES,
         "host_rt staging ring",
     )
+}
+
+#[cfg(test)]
+mod thin_tests {
+    use super::*;
+
+    const SLAB: u64 = AS_SLAB_BYTES;
+
+    fn pick(used: &[(u64, bool)]) -> Option<u64> {
+        thinnest(used.iter().enumerate().map(|(i, &(used, may))| (i as u64, used, SLAB, may)))
+    }
+
+    #[test]
+    fn a_pool_that_is_mostly_used_stays_as_it_is() {
+        assert_eq!(pick(&[(SLAB / 8 * 7, true); 40]), None);
+        assert_eq!(pick(&[(SLAB / 4, true); 4]), None);
+    }
+
+    #[test]
+    fn the_emptiest_slab_that_may_go_is_moved_out_of() {
+        let mut slabs = vec![(SLAB / 2, true); 40];
+        slabs[7] = (1 << 20, true);
+        slabs[9] = (4096, false);
+        slabs[11] = (0, true);
+        assert_eq!(pick(&slabs), Some(7));
+    }
+
+    #[test]
+    fn a_full_slab_is_never_moved_out_of() {
+        let mut slabs = vec![(SLAB, true); 10];
+        slabs.extend([(0, true); 10]);
+        assert_eq!(pick(&slabs), None);
+    }
 }

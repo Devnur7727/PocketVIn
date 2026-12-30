@@ -111,6 +111,8 @@ fn a_handles_holders_follow_views_copies_tables_frees_and_heaps() {
 /// slot holds the title's words, whichever came first. Each round the slot is given a streamed
 /// view, then it is rewritten (to a new view, or cleared) while a title thread copies a constant
 /// buffer view into it through its table writer's stub, at a delay that sweeps over the rewrite.
+/// The title's copier is driven through its thread's registers, which only the Linux build of the helper sets up.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_rewrite_does_not_write_over_a_title_copy_made_without_the_lock() {
     use std::sync::atomic::{AtomicBool, AtomicU64};

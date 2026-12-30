@@ -189,12 +189,31 @@ fn listed(notes: &[String]) -> String {
     notes.iter().map(|note| format!("• {note}")).collect::<Vec<_>>().join("\n")
 }
 
-/// `None` where there is no place for updates, or one that has none yet.
-fn offered(channel: Channel) -> Result<Option<(Remote, List)>, Failure> {
-    let Some(source) = Source::configured(&paths::home()).map_err(Failure::Config)? else { return Ok(None) };
+/// The first of `sources` with a version newer than the installed one, else the first that has any, with its place in
+/// the row. `None` where there is no place for updates, or none has one yet.
+fn offered(channel: Channel, sources: &[Source]) -> Result<Option<(usize, Remote, List)>, Failure> {
     let key = pengvin_update::key().ok_or_else(|| Failure::Source("This build has no update key".into()))?;
-    let Some(remote) = Remote::new(source).map_err(Failure::Fetch)? else { return Ok(None) };
-    remote.newest(&key, channel == Channel::Unstable).map(Some).map_err(Failure::Fetch)
+    let (nightly, installed) = (channel == Channel::Unstable, pengvin_update::installed(&paths::home()));
+    let (mut found, mut failed) = (None, None);
+    for (at, source) in sources.iter().enumerate() {
+        match Remote::new(source.clone()).and_then(|remote| remote.map(|remote| remote.newest(&key, nightly)).transpose()) {
+            Ok(Some((remote, list))) => {
+                if pengvin_update::replaces(&list, installed.as_ref(), nightly) {
+                    return Ok(Some((at, remote, list)));
+                }
+                found = found.or(Some((at, remote, list)));
+            }
+            Ok(None) => {}
+            Err(why) => {
+                tracing::info!(at, why, "updates: this place did not answer");
+                failed = failed.or(Some(why));
+            }
+        }
+    }
+    match (found, failed) {
+        (None, Some(why)) => Err(Failure::Fetch(why)),
+        (found, _) => Ok(found),
+    }
 }
 
 /// As [`available`], while the player does other things.
@@ -209,7 +228,7 @@ pub fn distrobox_command(_command: &str) -> Option<String> {
 
 pub fn available(channel: Channel, _source: &UpdateSource, _refresh: bool) -> Result<Releases, Failure> {
     // No place for updates, or an empty one, is not an error to show at each start.
-    let list = offered(channel)?.map(|(_, list)| list);
+    let list = offered(channel, &Source::configured(&paths::home()).map_err(Failure::Config)?)?.map(|(_, _, list)| list);
     let root = paths::home();
     let installed = pengvin_update::installed(&root);
     let offer = list
@@ -246,28 +265,43 @@ pub fn update(
         pengvin_update::go_back(&root).map_err(Failure::Build)?;
     } else {
         step(reporter, "sync");
-        let (remote, list) = offered(channel)?.ok_or_else(|| Failure::Fetch("There are no updates to get yet: WingVIn's project is not public on the Radicle network".into()))?;
-        if !pengvin_update::replaces(&list, pengvin_update::installed(&root).as_ref(), channel == Channel::Unstable) {
-            return Ok(Updated::Already(list.version));
+        let sources = Source::configured(&root).map_err(Failure::Config)?;
+        let (mut from, mut broken) = (0, None);
+        loop {
+            let (at, remote, list) = match offered(channel, &sources[from..]) {
+                Ok(Some(offer)) => offer,
+                Ok(None) => return Err(broken.unwrap_or_else(|| Failure::Fetch("There are no updates to get yet: WingVIn's project was not found".into()))),
+                Err(why) => return Err(broken.unwrap_or(why)),
+            };
+            if !pengvin_update::replaces(&list, pengvin_update::installed(&root).as_ref(), channel == Channel::Unstable) {
+                return broken.map_or(Ok(Updated::Already(list.version)), Err);
+            }
+            step(reporter, &format!("verify {}", list.version));
+            reporter.note(&format!("update: downloading {}", list.version));
+            let mut shown = u64::MAX;
+            let got = pengvin_update::install(
+                &root,
+                &remote,
+                &list,
+                &mut |done, all| {
+                    // Once per percent, not once per read.
+                    let percent = done * 100 / all.max(1);
+                    if percent != shown {
+                        shown = percent;
+                        step(reporter, &format!("download {done} {all}"));
+                    }
+                },
+                &crate::run::child::stopped,
+            );
+            let Err(why) = got else { break };
+            from += at + 1;
+            if crate::run::child::stopped() || from >= sources.len() {
+                return Err(broken.unwrap_or(Failure::Fetch(why)));
+            }
+            // The next place has the same signed parts.
+            reporter.note(&format!("update: {why}; asking the next place"));
+            broken = broken.or(Some(Failure::Fetch(why)));
         }
-        step(reporter, &format!("verify {}", list.version));
-        reporter.note(&format!("update: downloading {}", list.version));
-        let mut shown = u64::MAX;
-        pengvin_update::install(
-            &root,
-            &remote,
-            &list,
-            &mut |done, all| {
-                // Once per percent, not once per read.
-                let percent = done * 100 / all.max(1);
-                if percent != shown {
-                    shown = percent;
-                    step(reporter, &format!("download {done} {all}"));
-                }
-            },
-            &crate::run::child::stopped,
-        )
-        .map_err(Failure::Fetch)?;
         step(reporter, "install");
     }
     REPLACED.store(true, Ordering::Relaxed);

@@ -74,7 +74,7 @@ use view::{Snapshot, s, short, strings};
 
 /// What the output pages call a job of ours.
 const PROGRAM: &str = if cfg!(windows) { "WingVIn" } else { "pengvin" };
-const FLUXER_URL: &str = "https://fluxer.gg/eP3RLDyP";
+const FLUXER_URL: &str = "https://fluxer.gg/ZAzdg4Gb";
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -3079,6 +3079,12 @@ impl App {
         });
         app.on_open_fluxer(|| open(FLUXER_URL));
         let me = self.clone();
+        app.on_dismiss_fluxer_invite(move || {
+            me.app().set_fluxer_invite(false);
+            let saved = me.state.borrow_mut().preferences.dismiss_fluxer_invite();
+            me.preference_saved(saved);
+        });
+        let me = self.clone();
         app.on_hide_card_warning(move || {
             let warning = me.card_said();
             me.app().set_card_warning(s(""));
@@ -4342,6 +4348,7 @@ fn opened(args: Args) -> Result<(), String> {
     app.refresh();
     let auto_update = !args.report_opened && app.state.borrow().preferences.auto_update();
     app.check_updates(if auto_update { CheckMode::AutoUpdate } else { CheckMode::Notify });
+    app.app().set_fluxer_invite(!app.state.borrow().preferences.fluxer_invite_dismissed());
     // PengVIn's own community cannot help with this port.
     let show_fluxer = pengvin_link::REPORTS && !app.state.borrow().preferences.fluxer_dismissed();
     if show_fluxer {
@@ -4555,7 +4562,9 @@ mod tests {
         let config = "[display]\nvsync = true\n[profile.a.display]\nhdr = true\n";
         let (_surface, _folder, file, app) = settings_window(config, Some("a"), "Display");
         let review = |text: &str| app.app().invoke_share_import_review(text.into(), false, "".into(), false);
-        let given = "settings = 'pengvin'\n[display]\nfullscreen = true\n";
+        // Not the default: what the file sets to that is no change.
+        let on = !cfg!(windows);
+        let given = &format!("settings = 'pengvin'\n[display]\nfullscreen = {on}\n");
 
         review(given);
         assert!(app.app().get_transfer_open());
@@ -4566,15 +4575,15 @@ mod tests {
         // As offered: only what the file sets.
         review(given);
         app.app().invoke_transfer_apply();
-        assert_eq!(written(&file, Some("a"), "display.fullscreen"), Some(true.into()));
+        assert_eq!(written(&file, Some("a"), "display.fullscreen"), Some(on.into()));
         assert_eq!(written(&file, Some("a"), "display.hdr"), Some(true.into()));
         assert_eq!(written(&file, Some("a"), "display.vsync"), None);
 
         // All picked: the settings the file leaves at default go back to it.
-        review("settings = 'pengvin'\n[display]\nfullscreen = false\n");
+        review(&format!("settings = 'pengvin'\n[display]\nfullscreen = {}\n", !on));
         app.app().invoke_transfer_all(true);
         app.app().invoke_transfer_apply();
-        assert_eq!(written(&file, Some("a"), "display.fullscreen"), Some(false.into()));
+        assert_eq!(written(&file, Some("a"), "display.fullscreen"), Some((!on).into()));
         assert_eq!(written(&file, Some("a"), "display.hdr"), None);
         assert_eq!(written(&file, Some("a"), "display.vsync"), Some(false.into()), "the default, over the base file's value");
         assert_eq!(written(&file, None, "display.vsync"), Some(true.into()));

@@ -533,6 +533,10 @@ fn start_vram_reclaimer(runtime: &'static Runtime, pager_card: bool) {
     }
 }
 
+/// What a PC near the end of its RAM keeps of streaming blocks nothing lies in, and how many go at a time.
+const TIGHT_KEEP: usize = (128 << 20) / super::backing::GRAIN;
+const TIGHT_STEP: usize = 8;
+
 fn start_trimmer() {
     let spawned = std::thread::Builder::new()
         .name("pengvin-pager-trim".into())
@@ -565,7 +569,8 @@ fn start_trimmer() {
                 let urgent = ram_short || gtt_short || (!runtime.integrated && limit != 0);
                 let card_limit = if over_cap { 0 } else { super::backing::card_shortage().div_ceil(super::backing::GRAIN) };
                 let stray_limit = if over_cap { 0 } else { super::backing::stray_limit() };
-                if !over_cap && limit == 0 && card_limit == 0 && stray_limit == 0 {
+                let tight = !over_cap && !ram_short && crate::shared_memory::ram_tight();
+                if !over_cap && limit == 0 && card_limit == 0 && stray_limit == 0 && !tight {
                     continue;
                 }
                 loop {
@@ -579,6 +584,9 @@ fn start_trimmer() {
                             let mut cold = backing.cold_blocks(limit, false, ram_short, urgent);
                             cold.extend(backing.cold_blocks(card_limit, true, ram_short, false));
                             cold.extend(backing.strays(stray_limit));
+                            if tight && cold.is_empty() {
+                                cold = backing.spare_blocks(TIGHT_KEEP, TIGHT_STEP);
+                            }
                             cold
                         }
                     };

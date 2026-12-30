@@ -21,6 +21,9 @@ const GROUPS: usize = 0x18;
 const GROUP_SIZE: usize = 0x820;
 const SPEAKER_ROUTE: i32 = 6;
 const FALLBACK_ROUTE: i32 = 2;
+/// The voices go to the pad and stay in the main output too. Windows: whether the pad's speaker is heard there is not
+/// known, and players lost the sound of the phone with it.
+const IN_BOTH: bool = cfg!(windows);
 
 type Maker = extern "win64" fn();
 type MakeGroup = extern "win64" fn(usize, *const u8, i32, u8, u8, i32) -> usize;
@@ -82,6 +85,11 @@ fn voice_route(route: i32, source: i32, output_active: bool) -> i32 {
     }
 }
 
+/// The route by which the main output is mixed for a voice that takes `route`.
+fn main_route(route: i32) -> i32 {
+    if IN_BOTH && route == SPEAKER_ROUTE { FALLBACK_ROUTE } else { route }
+}
+
 extern "win64" fn voice_mix(
     engine: usize,
     voice: usize,
@@ -101,7 +109,8 @@ extern "win64" fn voice_mix(
     } else {
         route
     };
-    let route = voice_route(route, source, index.is_some());
+    let on_pad = voice_route(route, source, index.is_some());
+    let route = main_route(on_pad);
     // SAFETY: the title's voice mix, whose call `install` redirected here once `BASE` was set.
     let voice_mix: VoiceMix = unsafe { at(VOICE_MIX) };
     voice_mix(
@@ -117,7 +126,7 @@ extern "win64" fn voice_mix(
         sends,
     );
     let Some(index) = index else { return };
-    if route != SPEAKER_ROUTE || sends == 0 {
+    if on_pad != SPEAKER_ROUTE || sends == 0 {
         return;
     }
     // The title's send builder uses two fixed arrays of 15 entries, with
@@ -208,9 +217,9 @@ extern "win64" fn makers() {
 
 extern "win64" fn route(engine: usize, route: i32, flag: u8) -> i32 {
     let index = active_index();
-    let routed = voice_route(route, route, index.is_some());
+    let routed = main_route(voice_route(route, route, index.is_some()));
     match index {
-        Some(index) if route == SPEAKER_ROUTE => index,
+        Some(index) if route == SPEAKER_ROUTE && !IN_BOTH => index,
         _ => {
             // SAFETY: the title's route lookup, whose call `install` redirected here once `BASE`
             // was set.

@@ -295,12 +295,30 @@ pub fn let_pointer_go(go: bool) {
     }
 }
 
+/// "Keep Mouse in Window": off, only what needs the mouse itself holds it (the camera, the weapon wheel).
+static KEEPS_POINTER: AtomicBool = AtomicBool::new(true);
+/// The pointer is confined for a menu, which works as well when it may leave.
+static OVER_MENU: AtomicBool = AtomicBool::new(false);
+
+pub fn keep_pointer(keep: bool) {
+    if KEEPS_POINTER.swap(keep, Ordering::AcqRel) != keep {
+        update_clip();
+    }
+}
+
+/// [`set_pointer_confined`] for a menu of the title's or its map.
+pub fn set_pointer_over_menu(over: bool) -> bool {
+    OVER_MENU.store(over, Ordering::Release);
+    set_pointer_confined(over)
+}
+
 /// Whether the pointer is to stay in the window. In full screen always: between play and a menu, and in the photo
 /// mode, it is neither locked nor confined for a moment or longer, and it left for the next screen then.
 fn holds_pointer() -> bool {
+    let keeps = KEEPS_POINTER.load(Ordering::Acquire);
     POINTER_LOCKED.load(Ordering::Acquire)
-        || POINTER_CONFINED.load(Ordering::Acquire)
-        || fullscreen() == Some(true) && !POINTER_LET_GO.load(Ordering::Acquire)
+        || POINTER_CONFINED.load(Ordering::Acquire) && (keeps || !OVER_MENU.load(Ordering::Acquire))
+        || keeps && fullscreen() == Some(true) && !POINTER_LET_GO.load(Ordering::Acquire)
 }
 
 /// Keeps the pointer in the window while [`holds_pointer`] says so and the window has the focus.

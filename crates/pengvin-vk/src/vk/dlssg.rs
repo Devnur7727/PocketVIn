@@ -1708,6 +1708,8 @@ const STATS_EVERY: Duration = Duration::from_secs(5);
 /// Presents that had no prepared inputs, and generations that started from a reset, since the last [`Stats`] line.
 static NO_INPUTS: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
+/// Title frames after which Intel's generator made nothing of its own accord: it took the change for a camera cut.
+static HELD_BACK: AtomicU64 = AtomicU64::new(0);
 
 /// A present is kept this much past a refresh after the one before, so the two never share a refresh.
 const REFRESH_MARGIN: Duration = Duration::from_micros(300);
@@ -2490,6 +2492,7 @@ impl Pacer {
                 present_call_real_ms = ms(&s.call[0]),
                 no_inputs = NO_INPUTS.swap(0, Ordering::Relaxed),
                 resets = RESETS.swap(0, Ordering::Relaxed),
+                held_back = HELD_BACK.swap(0, Ordering::Relaxed),
                 refresh_ms = refresh.map_or(0.0, |r| r.as_secs_f64() * 1e3),
                 step_ms = s.step.as_secs_f64() * 1e3,
                 overrun_ms = s.overrun.as_secs_f64() * 1e3,
@@ -2658,7 +2661,11 @@ impl Pacer {
                 }
                 let variable = variable || state.kind.variable;
                 if state.refresh(p.swapchain) != Some(period) || state.variable != variable {
+                    #[cfg(not(windows))]
                     tracing::info!(refresh = ?period, variable, "Frame generation: the screen's refresh, which paced presents keep apart");
+                    // Not whether it varies, which is not known here and changes nothing: frames go by time, not by refreshes.
+                    #[cfg(windows)]
+                    tracing::info!(shortest_refresh = ?period, "Frame generation: frames are spaced evenly in time, never closer than this; a variable refresh follows them");
                 }
                 state.refresh = Some((p.swapchain, period));
                 state.variable = variable;
@@ -2881,7 +2888,7 @@ pub(crate) struct Generator {
     pacing: Option<std::thread::JoinHandle<()>>,
     last: Option<(u64, Prepare)>,
     batches: u64,
-    displayed: u64,
+    shown: ShownCount,
     made: u64,
     timing: BatchTiming,
     pub(super) capture: Option<capture::Recorder>,
@@ -2959,7 +2966,7 @@ impl Generator {
             pacing: Some(pacing),
             last: None,
             batches: 0,
-            displayed: 0,
+            shown: ShownCount::default(),
             made: 0,
             timing: BatchTiming { last_present: None, interval: 1.0 / 60.0, slow_for: Duration::ZERO },
             capture: capture::Recorder::from_settings(ctx, slots),
@@ -3029,8 +3036,8 @@ impl Generator {
     }
 
     pub(crate) fn frame_counts(&mut self, swapchain: VkSwapchainKHR) -> Option<(u64, u64)> {
-        self.displayed += super::shown::displayed(self.ctx, swapchain)?;
-        (self.displayed != 0).then_some((self.displayed, self.made))
+        let told = super::shown::displayed(self.ctx, swapchain).unwrap_or(0);
+        self.shown.count(told, self.made).map(|shown| (shown, self.made))
     }
 
     /// The frames handed over, real and generated.
@@ -3993,5 +4000,54 @@ mod tests {
         });
         let (left, late_real) = ended.recv_timeout(Duration::from_secs(10)).expect("the pacing thread ends and is joined");
         assert_eq!((left, late_real), (0, 1), "the pending real frame is presented before the thread ends");
+    }
+}
+
+/// The frames on the screen, for the performance HUD: those the driver tells of, or, where it tells of none any more
+/// (some screens and window sizes), those handed over.
+#[derive(Default)]
+struct ShownCount {
+    total: u64,
+    /// The frames made at the last count, and at the last one the driver told of a frame.
+    counted: u64,
+    told_at: u64,
+}
+
+impl ShownCount {
+    const SILENT_AFTER: u64 = 240;
+
+    fn count(&mut self, told: u64, made: u64) -> Option<u64> {
+        let since = made.saturating_sub(std::mem::replace(&mut self.counted, made));
+        if told != 0 {
+            self.told_at = made;
+            self.total += told;
+        } else if made.saturating_sub(self.told_at) > Self::SILENT_AFTER {
+            self.total += since;
+        }
+        (self.total != 0).then_some(self.total)
+    }
+}
+
+#[cfg(test)]
+mod shown_count_tests {
+    use super::ShownCount;
+
+    #[test]
+    fn a_driver_that_tells_is_believed() {
+        let mut count = ShownCount::default();
+        assert_eq!(count.count(0, 3), None);
+        assert_eq!(count.count(2, 6), Some(2));
+        assert_eq!((3..400).map(|i| count.count(1, i * 3)).last(), Some(Some(399)));
+    }
+
+    #[test]
+    fn a_driver_that_tells_nothing_or_stops_leaves_the_frames_handed_over() {
+        for told in [0, 5] {
+            let mut count = ShownCount::default();
+            count.count(told, 3);
+            let totals: Vec<_> = (2..300).map(|i| count.count(0, i * 3).unwrap_or(0)).collect();
+            let last = totals.len() - 1;
+            assert_eq!(totals[last] - totals[last - 100], 300, "told {told}");
+        }
     }
 }

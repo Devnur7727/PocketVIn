@@ -1670,7 +1670,8 @@ mod tests {
     }
 
     fn tree(display: &str, menu: bool, ini: &str) -> Tree {
-        let dir = tempfile::tempdir().expect("a temporary folder");
+        // Windows keeps saves in the program's own folder only.
+        let dir = if cfg!(windows) { tempfile::tempdir_in(pengvin_core::paths::home()) } else { tempfile::tempdir() }.expect("a temporary folder");
         let saves = dir.path().join("saves");
         std::fs::create_dir_all(&saves).expect("saves");
         let ini_path = saves.join(INI);

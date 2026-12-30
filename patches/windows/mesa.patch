@@ -29912,10 +29912,10 @@ index 00000000..99bca5f0
 +#endif
 diff --git a/src/amd/vulkan/winsys/wddm2/pv_home.h b/src/amd/vulkan/winsys/wddm2/pv_home.h
 new file mode 100644
-index 00000000..6df11436
+index 00000000..df09d76f
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/pv_home.h
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,154 @@
 +/* Card memory that Windows moved to ordinary memory.
 + *
 + * When card memory runs short, Windows moves buffers to the PC's memory, and leaves some there after the peak: the
@@ -29941,6 +29941,8 @@ index 00000000..6df11436
 +
 +/* For the program's log: bytes asked for on the card, and how many of them are outside the card. */
 +__declspec(dllexport) uint64_t pv_home_bytes[2];
++/* Bytes of buffers asked for on the card that we made in the PC's memory at once, as the card was full. */
++static int64_t pv_beside_card;
 +
 +typedef NTSTATUS(APIENTRY *pv_query_residency)(const D3DKMT_QUERYALLOCATIONRESIDENCY *);
 +
@@ -29986,7 +29988,7 @@ index 00000000..6df11436
 +      ReleaseSRWLockShared(&pv_home.lock);
 +   }
 +   p_atomic_set(&pv_home_bytes[0], all);
-+   p_atomic_set(&pv_home_bytes[1], outside + gone);
++   p_atomic_set(&pv_home_bytes[1], outside + gone + MAX2(p_atomic_read(&pv_beside_card), 0));
 +
 +   static uint64_t told = UINT64_MAX;
 +   if (log && (told == UINT64_MAX || llabs((int64_t)(outside + gone) - (int64_t)told) >= 64ll << 20)) {
@@ -30295,10 +30297,10 @@ index 00000000..cabb399b
 +#endif
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
 new file mode 100644
-index 00000000..f854ab4c
+index 00000000..8e0d850f
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
-@@ -0,0 +1,2140 @@
+@@ -0,0 +1,2249 @@
 +/*
 + * Copyright © 2020 Valve Corporation
 + *
@@ -30837,12 +30839,80 @@ index 00000000..f854ab4c
 +   ws->base.known_addresses = ws->zeros.on;
 +}
 +
-+/* Whether Windows shows buffers to the processor, asked once at the start with a small one of each kind: a buffer that is
-+ * already in use could not be made anew. radv_wddm2_lock() notes a refusal.
++/* How card memory that the processor writes is asked for. AMD's own driver asks in another form than ours: a plain
++ * allocation and no resource, in pieces of 256 KiB, with system memory as its second place.
 + */
++enum radv_wddm2_card_form {
++   CARD_FORM_OURS = 0,
++   CARD_FORM_SECOND_PLACE,   /* ours, with write-combined system memory as its second place: a player measured it on
++                              * Windows 10 with an RX 9070 XT, 45 to 51 fps instead of 17 to 21. Never cached system
++                              * memory: Windows then prefers it, 21 fps. */
++   CARD_FORM_AMD,            /* as AMD's own driver does it */
++   CARD_FORM_LARGE,          /* ours, in pieces of 256 KiB */
++   CARD_FORM_PLAIN,          /* AMD's, without the second place */
++};
++
++static bool
++radv_wddm2_card_form_plain(int form)
++{
++   return form == CARD_FORM_AMD || form == CARD_FORM_PLAIN;
++}
++
++static bool
++radv_wddm2_card_form_second_place(int form)
++{
++   return form == CARD_FORM_SECOND_PLACE || form == CARD_FORM_AMD;
++}
++
++/* Whether Windows shows buffers to the processor, asked once at the start with a small one of each kind: a buffer that is
++ * already in use could not be made anew. radv_wddm2_lock() notes a refusal. Card memory is then asked for in the other
++ * forms, AMD's own among them, and the first that is shown stays.
++ */
++static bool
++radv_wddm2_try_card_form(struct radv_wddm2_winsys *ws, int form)
++{
++   struct radeon_winsys_bo *bo;
++
++   p_atomic_set(&ws->card_form, form);
++   __atomic_fetch_and(&ws->no_lock, ~RADEON_DOMAIN_VRAM, __ATOMIC_SEQ_CST);
++   if (ws->base.buffer_create(&ws->base, 0x40000, 0x10000, RADEON_DOMAIN_VRAM,
++                              RADEON_FLAG_CPU_ACCESS | RADEON_FLAG_NO_INTERPROCESS_SHARING, RADV_BO_PRIORITY_VIRTUAL, 0,
++                              &bo) != VK_SUCCESS)
++      return false;
++   uint32_t volatile *map = ws->base.buffer_map(&ws->base, bo, false, NULL);
++   const bool shown = map && !(p_atomic_read(&ws->no_lock) & RADEON_DOMAIN_VRAM);
++   if (shown)
++      *map = 0;
++   ws->base.buffer_destroy(&ws->base, bo);
++   return shown;
++}
++
++static void
++radv_wddm2_find_card_form(struct radv_wddm2_winsys *ws)
++{
++   static const char *const names[] = {"ours with a second place", "AMD's own", "ours in larger pieces", "AMD's own on the card only"};
++
++   for (int form = 1; form <= (int)ARRAY_SIZE(names); form++) {
++      const bool shown = radv_wddm2_try_card_form(ws, form);
++      fprintf(stderr, "radv/wddm2: card memory for the processor, asked for in the form \"%s\": %s\n", names[form - 1],
++              shown ? "shown, kept" : "refused too");
++      if (shown)
++         return;
++   }
++   /* Every buffer of that kind lies in system memory now, and the card waits for it. */
++   fprintf(stderr, "radv/wddm2: Windows shows no card memory in any form: such buffers go to system memory, which is slow\n");
++   p_atomic_set(&ws->card_form, 0);
++   __atomic_fetch_or(&ws->no_lock, RADEON_DOMAIN_VRAM, __ATOMIC_SEQ_CST);
++}
++
 +void
 +radv_wddm2_try_lock(struct radv_wddm2_winsys *ws)
 +{
++   /* (Test) PV_CARD_FORM=<n>: card memory is asked for in that form from the start (enum radv_wddm2_card_form). */
++   const char *asked = getenv("PV_CARD_FORM");
++   if (asked)
++      p_atomic_set(&ws->card_form, CLAMP(atoi(asked), CARD_FORM_OURS, CARD_FORM_PLAIN));
++
 +   for (unsigned i = 0; i < 2; i++) {
 +      struct radeon_winsys_bo *bo;
 +      if (ws->base.buffer_create(&ws->base, 0x10000, 0x10000, i ? RADEON_DOMAIN_VRAM : RADEON_DOMAIN_GTT,
@@ -30852,6 +30922,9 @@ index 00000000..f854ab4c
 +      ws->base.buffer_map(&ws->base, bo, false, NULL);
 +      ws->base.buffer_destroy(&ws->base, bo);
 +   }
++   if (p_atomic_read(&ws->no_lock) & RADEON_DOMAIN_VRAM)
++      radv_wddm2_find_card_form(ws);
++   p_atomic_set(&ws->card_shown, !(p_atomic_read(&ws->no_lock) & RADEON_DOMAIN_VRAM));
 +}
 +
 +/* What stays behind freed buffers (radv_wddm2_zeros_free). Without it they turn to zero pages. */
@@ -31023,65 +31096,6 @@ index 00000000..f854ab4c
 +   return result;
 +}
 +
-+/* Maps the zeroed BO over [offset, offset + size) of the LOW range of a sparse buffer. */
-+static NTSTATUS
-+radv_wddm2_zero_alias(struct radv_wddm2_winsys *ws, uint64_t low_va, uint64_t offset, uint64_t size, uint64_t *paging_fence_value)
-+{
-+   const struct radv_wddm2_bo *zero_bo = radv_wddm2_bo(ws->null_prt_bug.bo);
-+
-+   for (const uint64_t end = offset + size; offset < end; offset += zero_bo->base.size) {
-+      D3DDDI_MAPGPUVIRTUALADDRESS map = {
-+         .hPagingQueue = ws->paging_queue_h,
-+         .BaseAddress = low_va + offset,
-+         .hAllocation = zero_bo->base.handle,
-+         .SizeInPages = MIN2(end - offset, zero_bo->base.size) / 4096,
-+      };
-+      const NTSTATUS status = WDDM2_DISPATCH(MapGpuVirtualAddress(&map));
-+      if (!NT_SUCCESS(status)) {
-+         fprintf(stderr, "radv/wddm2: MapGpuVirtualAddress failed: 0x%X\n", (unsigned)status);
-+         return status;
-+      }
-+      *paging_fence_value = MAX2(*paging_fence_value, map.PagingFenceValue);
-+   }
-+   return 0;
-+}
-+
-+/* For each 256 MiB with pages of its own Windows keeps 1 MiB of RAM (pool tag Vi54), and the card a page table: 500 MiB of
-+ * RAM for the whole of the title's range. So of its LOW range only the first part, with the streaming windows, shows
-+ * zeros from the start, and each further GiB from the first time something is bound there. (Test) PV_ALIAS_GIB=<n>: so
-+ * much from the start.
-+ */
-+static uint64_t
-+radv_wddm2_alias_at_start(void)
-+{
-+   const char *asked = getenv("PV_ALIAS_GIB");
-+   return (asked ? (uint64_t)atoi(asked) : 40) << 30;
-+}
-+
-+static bool
-+radv_wddm2_alias_ready(struct radv_wddm2_winsys *ws, struct radv_wddm2_bo *bo, uint64_t low_va, uint64_t offset, uint64_t size)
-+{
-+   bool ready = true;
-+
-+   for (uint64_t at = MAX2(offset, bo->alias_from) >> 30; ready && at << 30 < offset + size; at++) {
-+      const uint64_t bit = 1ull << (at % 64);
-+      if (p_atomic_read(&bo->alias_shown[at / 64]) & bit)
-+         continue;
-+      simple_mtx_lock(&ws->null_prt_bug.lock);
-+      if (!(bo->alias_shown[at / 64] & bit)) {
-+         uint64_t fence = 0;
-+         ready = NT_SUCCESS(radv_wddm2_zero_alias(ws, low_va, at << 30, MIN2(1ull << 30, bo->base.size - (at << 30)), &fence)) &&
-+                 NT_SUCCESS(radv_wddm2_wait_paging_fence(ws, fence));
-+         if (ready)
-+            p_atomic_set(&bo->alias_shown[at / 64], bo->alias_shown[at / 64] | bit);
-+         if (os_get_option("PV_SUBSTATS"))
-+            fprintf(stderr, "radv/wddm2: zeros beside the title's GiB %" PRIu64 "\n", (bo->base.va >> 30) + at);
-+      }
-+      simple_mtx_unlock(&ws->null_prt_bug.lock);
-+   }
-+   return ready;
-+}
-+
 +/* Zeros for scalar loads from the addresses under the title's buffer, which begins at 2 GiB because Windows holds parts
 + * of what is below. The title reads there, at an offset from a buffer that is not there; the amdgpu winsys maps its
 + * alias from address 0 on, and without it here the card is lost (read fault at the alias of 0x4e3b000).
@@ -31232,11 +31246,22 @@ index 00000000..f854ab4c
 +         goto fail;
 +      }
 +
-+      bo->alias_from = title && size <= sizeof(bo->alias_shown) * 8ull << 30 ? MIN2(size, radv_wddm2_alias_at_start()) : size;
-+      if (!NT_SUCCESS(radv_wddm2_zero_alias(ws, low_va, 0, bo->alias_from, &paging_fence_value))) {
-+         radv_wddm2_free_va_range(ws, low_va, size);
-+         result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-+         goto fail;
++      const struct radv_wddm2_bo *zero_bo = radv_wddm2_bo(ws->null_prt_bug.bo);
++      for (uint64_t offset = 0; offset < size; offset += zero_bo->base.size) {
++         D3DDDI_MAPGPUVIRTUALADDRESS map = {
++            .hPagingQueue = ws->paging_queue_h,
++            .BaseAddress = low_va + offset,
++            .hAllocation = zero_bo->base.handle,
++            .SizeInPages = MIN2(size - offset, zero_bo->base.size) / 4096,
++         };
++         NTSTATUS status = WDDM2_DISPATCH(MapGpuVirtualAddress(&map));
++         if (!NT_SUCCESS(status)) {
++            fprintf(stderr, "radv/wddm2: MapGpuVirtualAddress failed: 0x%X\n", (unsigned)status);
++            radv_wddm2_free_va_range(ws, low_va, size);
++            result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++            goto fail;
++         }
++         paging_fence_value = MAX2(paging_fence_value, map.PagingFenceValue);
 +      }
 +
 +      if (title && address == RADV_WDDM2_TITLE_START && !os_get_option("PV_NO_UNDER"))
@@ -31312,6 +31337,7 @@ index 00000000..f854ab4c
 +
 +/* (Test) PV_TEST_LOCK=1: no memory counts as zeroed, as on a Windows that does not say so, and Lock2 is really asked.
 + * PV_TEST_LOCK=2: Lock2 is refused as well, as Windows 10 does it to RX 9000 cards. 3: for the compute queue's buffer only.
++ * 10+n: for card memory in every form (enum radv_wddm2_card_form) before n.
 + * 4: for system memory only.
 + */
 +static int
@@ -31337,11 +31363,13 @@ index 00000000..f854ab4c
 +{
 +   const int test = radv_wddm2_test_lock();
 +   pv_gap_enter();
-+   const NTSTATUS status = test == 2 || (test == 3 && queue_aux) || (test == 4 && !(domain & RADEON_DOMAIN_VRAM)) ? (NTSTATUS)0xC000000D : WDDM2_DISPATCH(Lock2(lock));
++   const bool refused = test == 2 || (test == 3 && queue_aux) || (test == 4 && !(domain & RADEON_DOMAIN_VRAM)) ||
++                        (test > 10 && (domain & RADEON_DOMAIN_VRAM) && p_atomic_read(&ws->card_form) < test - 10);
++   const NTSTATUS status = refused ? (NTSTATUS)0xC000000D : WDDM2_DISPATCH(Lock2(lock));
 +   pv_gap_leave();
 +   if (!NT_SUCCESS(status)) {
 +      /* The compute queue's buffer is of a kind of its own and says nothing about the others. */
-+      if (!queue_aux)
++      if (!queue_aux && !((domain & RADEON_DOMAIN_VRAM) && p_atomic_read(&ws->card_shown)))
 +         __atomic_fetch_or(&ws->no_lock, radv_wddm2_lock_kind(domain), __ATOMIC_SEQ_CST);
 +      static int told;
 +      if (p_atomic_inc_return(&told) <= 16)
@@ -31409,6 +31437,12 @@ index 00000000..f854ab4c
 +   radv_wddm2_wait_replayable_destroys(ws, flags, address);
 +
 +   uint32_t phys_alignment = MAX2(alignment, 0x1000);
++   const int form = (initial_domain & RADEON_DOMAIN_VRAM) && !(flags & RADEON_FLAG_NO_CPU_ACCESS) && !cpu_ptr &&
++                          !override && !shareable
++                       ? p_atomic_read(&ws->card_form)
++                       : CARD_FORM_OURS;
++   if (form != CARD_FORM_OURS && !address)
++      phys_alignment = MAX2(phys_alignment, 0x40000);
 +   if (initial_domain & RADEON_DOMAIN_VRAM) {
 +      if (size >= 0x10000)
 +         phys_alignment = MAX2(phys_alignment, 0x10000);
@@ -31445,8 +31479,21 @@ index 00000000..f854ab4c
 +      entry->usage = override->usage;
 +   }
 +
++   if (radv_wddm2_card_form_second_place(form)) {
++      struct alloc_entry *entry = (struct alloc_entry *)(alloc_pdata + sizeof(struct alloc_header));
++      entry->bo_info.flags |= 1u << ALLOC_HEAP_GART_USWC;
++      unsigned place = 0;
++      entry->bo_info.heaps[place++] = ALLOC_HEAP_LOCAL + 1;
++      if (form == CARD_FORM_AMD) /* AMD's driver names the card twice. */
++         entry->bo_info.heaps[place++] = ALLOC_HEAP_LOCAL + 1;
++      entry->bo_info.heaps[place] = ALLOC_HEAP_GART_USWC + 1;
++   }
++
 +   /* What only the card reads and writes goes last when card memory runs short: Windows then moves buffers the
-+    * processor writes, not the title's pictures. PV_PRIO=0 leaves every buffer alike, to measure. */
++    * processor writes, not the title's pictures. A very large one goes last of all: the title's ray tracing structures
++    * (704 MB in one piece) went out while the card had room, found no place in one piece again, and Windows tried it
++    * every 5 seconds. PV_PRIO=0 leaves every buffer alike, 2 makes no difference by size, to measure. */
++   enum { PV_LARGE_BLOCK = 256 << 20 };
 +   static int by_kind = -1;
 +   if (by_kind < 0) {
 +      const char *asked = getenv("PV_PRIO");
@@ -31459,7 +31506,9 @@ index 00000000..f854ab4c
 +      .pPrivateDriverData = alloc_pdata,
 +      .PrivateDriverDataSize = pdata_size,
 +      .VidPnSourceId = 0xffffffff,
-+      .Priority = by_kind && card_only ? D3DDDI_ALLOCATIONPRIORITY_HIGH : D3DDDI_ALLOCATIONPRIORITY_NORMAL,
++      .Priority = !by_kind || !card_only                          ? D3DDDI_ALLOCATIONPRIORITY_NORMAL
++                  : by_kind == 1 && phys_size >= PV_LARGE_BLOCK ? D3DDDI_ALLOCATIONPRIORITY_MAXIMUM
++                                                                : D3DDDI_ALLOCATIONPRIORITY_HIGH,
 +   };
 +
 +   struct create_alloc_pdata create_pdata = {
@@ -31480,7 +31529,7 @@ index 00000000..f854ab4c
 +    * Without NtSecuritySharing, shared resources get a global (KMT) handle instead, and
 +    * D3DKMTShareObjects fails on them.
 +    */
-+   if (!override) {
++   if (!override && !radv_wddm2_card_form_plain(form)) {
 +      create.Flags.CreateResource = 1;
 +      create.Flags.NonSecure = 1;
 +      create.Flags.CreateShared = shareable;
@@ -31767,6 +31816,54 @@ index 00000000..f854ab4c
 +   return result;
 +}
 +
++/* Whether so much more on the card comes near what Windows lets this process have there.
++ *
++ * At that limit the paging queue stands still for 2 seconds and more, and with it each buffer that is made, even one of
++ * 192 KiB, before Windows moves anything out. amdgpu puts a new buffer into system memory when the card is full and
++ * nothing waits; so do we, a little before the limit, as page tables are not in the figure (about 300 MB of them).
++ * Only up to a sum: with gigabytes too much, the newest buffers are the pictures the title draws to, and Windows, which
++ * goes by priority, chooses better (4K without an upscaler: 19 against 5 to 13 frames a second).
++ * What the program gives less than half of the priority (streamed textures) goes first. All else (ray tracing structures,
++ * pictures drawn to, and the driver's own command lists and shaders) goes last, half of the way from the limit: read
++ * from the PC's memory they cost 2 to 3 frames a second.
++ * PV_CARD_ROOM=<MiB>: how far before the limit, 0 for never. PV_CARD_BESIDE=<MiB>: the sum, else a fourteenth of what
++ * Windows allows (1 GiB on a 16 GB card), and 2 GiB where that is under 10 GiB: with 0.5 GiB an 8 GB card stood still
++ * for 0.7 to 0.8 s, with 2 for 0.16 at most, at the same frame rate. PCs with 24 GB of memory and more: 2.5 GiB on every
++ * card. Once the sum was used up all went to the card, 0.4 GB past the limit, and Windows took the card away from the
++ * process (out of memory, an RX 9070 XT after 26 minutes). */
++static bool
++radv_wddm2_card_is_full(struct radv_wddm2_winsys *ws, uint64_t size, unsigned priority)
++{
++   static int64_t room = -1, most, usual;
++   if (room < 0) {
++      const char *asked = getenv("PV_CARD_ROOM");
++      room = (int64_t)(asked ? MAX2(atoi(asked), 0) : 448) << 20;
++      asked = getenv("PV_CARD_BESIDE");
++      most = asked ? (int64_t)MAX2(atoi(asked), 0) << 20 : -1;
++      MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
++      usual = GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys >= (23ull << 30) ? (int64_t)2560 << 20 : 0;
++   }
++   if (!room)
++      return false;
++
++   D3DKMT_QUERYVIDEOMEMORYINFO card = {
++      .hAdapter = ws->adapter_h,
++      .MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL,
++   };
++   if (!NT_SUCCESS(WDDM2_DISPATCH(QueryVideoMemoryInfo(&card))) || !card.Budget ||
++       card.CurrentUsage + size + (priority < RADV_BO_PRIORITY_APPLICATION_MAX / 2 ? room : room / 2) <= card.Budget ||
++       p_atomic_read(&pv_beside_card) + (int64_t)size > (most >= 0 ? most : usual ? usual : card.Budget < (10ull << 30) ? (int64_t)2 << 30 : (int64_t)(card.Budget / 14)))
++      return false;
++
++   /* Not where the PC's memory is short as well: Windows then has to choose. */
++   D3DKMT_QUERYVIDEOMEMORYINFO shared = {
++      .hAdapter = ws->adapter_h,
++      .MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_NON_LOCAL,
++   };
++   return NT_SUCCESS(WDDM2_DISPATCH(QueryVideoMemoryInfo(&shared))) &&
++          shared.CurrentUsage + size + (1ull << 30) <= shared.Budget;
++}
++
 +uint64_t pv_bo_made[3], pv_bo_us[3];
 +
 +static VkResult
@@ -31778,8 +31875,24 @@ index 00000000..f854ab4c
 +
 +   /* PV_SUBSTATS: how often buffers are made while the title runs, and how long the caller waits for them. */
 +   const uint64_t from = os_time_get_nano();
-+   const VkResult result = radv_wddm2_bo_create_any(_ws, size, alignment, initial_domain, flags, priority, address, NULL,
-+                                                    out_bo);
++   const bool beside = initial_domain == RADEON_DOMAIN_VRAM && (flags & RADEON_FLAG_NO_INTERPROCESS_SHARING) &&
++                       radv_wddm2_card_is_full(radv_wddm2_winsys(_ws), size, priority);
++   VkResult result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   if (beside) {
++      /* Not closed to the processor: only then is it cleared as system memory has to be. */
++      result = radv_wddm2_bo_create_any(_ws, size, alignment, RADEON_DOMAIN_GTT,
++                                        (flags & ~(RADEON_FLAG_NO_CPU_ACCESS | RADEON_FLAG_GFX12_ALLOW_DCC)) | RADEON_FLAG_GTT_WC, priority, address, NULL,
++                                        out_bo);
++      if (result == VK_SUCCESS) {
++         radv_wddm2_bo(*out_bo)->beside_card = true;
++         if (os_get_option("PV_SUBSTATS"))
++            fprintf(stderr, "radv/wddm2: beside the card: %" PRIu64 " KiB flags 0x%x priority %u at 0x%" PRIx64 "\n",
++                    (*out_bo)->size >> 10, flags, priority, address);
++         p_atomic_add(&pv_beside_card, (*out_bo)->size);
++      }
++   }
++   if (result != VK_SUCCESS)
++      result = radv_wddm2_bo_create_any(_ws, size, alignment, initial_domain, flags, priority, address, NULL, out_bo);
 +   const unsigned kind = (flags & RADEON_FLAG_GL2_BYPASS) ? 0 : priority == RADV_BO_PRIORITY_UPLOAD_BUFFER ? 1 : 2;
 +   p_atomic_inc(&pv_bo_made[kind]);
 +   p_atomic_add(&pv_bo_us[kind], (os_time_get_nano() - from) / 1000);
@@ -32155,6 +32268,8 @@ index 00000000..f854ab4c
 +
 +   radv_wddm2_bo_unmap(_ws, _bo, false);
 +   pv_home_remove(ws, bo->base.handle);
++   if (bo->beside_card)
++      p_atomic_add(&pv_beside_card, -(int64_t)bo->base.size);
 +   radv_wddm2_bo_track(bo, false);
 +
 +   if (ws->debug_all_bos)
@@ -32219,10 +32334,6 @@ index 00000000..f854ab4c
 +   /* The LOW alias maps the same memory, or the zeroed BO when unbound. */
 +   if (parent->emulate_sparse_residency)
 +      op_count += bo ? 1 : DIV_ROUND_UP(size, zero_bo->base.size);
-+
-+   if (parent->emulate_sparse_residency && offset + size > parent->alias_from &&
-+       !radv_wddm2_alias_ready(ws, parent, low_va, offset, size))
-+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 +
 +   D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *ops = CALLOC(op_count, sizeof(*ops));
 +   if (!ops)
@@ -32441,7 +32552,7 @@ index 00000000..f854ab4c
 +}
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.h b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.h
 new file mode 100644
-index 00000000..2d51ee3e
+index 00000000..ca975466
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.h
 @@ -0,0 +1,126 @@
@@ -32520,13 +32631,13 @@ index 00000000..2d51ee3e
 +   struct radv_wddm2_winsys *ws;
 +
 +   enum radeon_bo_flag flags;
++   /* Asked for on the card and made in system memory, as the card was full (counted in pv_beside_card). */
++   bool beside_card;
 +
 +   /* Sparse residency buffer that might be read with SMEM: base.va is the HIGH alias, and the
 +    * LOW one (without RADV_WDDM2_PRT_WA_CONTROL_BIT) maps the zeroed BO where nothing is bound.
 +    */
 +   bool emulate_sparse_residency;
-+   /* From this offset on the LOW range shows zeros only in the GiB that something was bound in, a bit for each. */
-+   uint64_t alias_from, alias_shown[2];
 +
 +   /* The VA range was reserved separately (ReserveGpuVirtualAddress) and must be freed after the
 +    * allocation is destroyed. Ranges MapGpuVirtualAddress picks are released with the allocation.
@@ -35477,10 +35588,10 @@ index 00000000..b276a1e3
 +}
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.h b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.h
 new file mode 100644
-index 00000000..1f9bc906
+index 00000000..62321ace
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.h
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,149 @@
 +/*
 + * Copyright © 2016 Red Hat.
 + * Copyright © 2016 Bas Nieuwenhuizen
@@ -35576,6 +35687,13 @@ index 00000000..1f9bc906
 +    * By kind (RADEON_DOMAIN_*): card memory that is still shown stays card memory, which is three times as fast.
 +    */
 +   int no_lock;
++
++   /* The form in which card memory the processor writes is asked for (enum radv_wddm2_card_form), found when the device
++    * is made: Windows 10 refuses to show ours on RX 9000 cards.
++    */
++   int card_form;
++   /* It is shown in that form: one buffer refused later does not send all the others to system memory. */
++   int card_shown;
 +
 +   /* Zeroed BO mapped at the LOW alias of the unbound pages of sparse residency buffers (SMEM with
 +    * NULL PRT workaround), created on first use.

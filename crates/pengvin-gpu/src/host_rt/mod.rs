@@ -664,6 +664,16 @@ struct Compacted {
     /// The list with the copy went to the card. One the title drops leaves `to` unwritten.
     sent: Arc<AtomicBool>,
     list: Arc<()>,
+    /// Only moved out of a thin slab, at the size it had.
+    whole: bool,
+}
+
+/// A slab of the pool that is being emptied.
+struct Thinning {
+    slab: u64,
+    /// The present it was closed at, then the one of the last copy.
+    since: u64,
+    left: Option<Vec<u64>>,
 }
 
 /// The top trees by title address. Those that live in the title's memory are also kept as `(address, bytes)` in the
@@ -721,6 +731,8 @@ const COMPACT_STEP_PRESSED: u64 = 128 << 20;
 /// Presents to wait after a build before its size is looked for: its list is behind by then.
 const COMPACT_AFTER: u64 = 3;
 const COMPACT_LOOKS: usize = 512;
+/// Presents after which a slab that is not empty yet is left alone: something in it cannot be moved.
+const THIN_PATIENCE: u64 = 90;
 
 impl Pace {
     fn bottom(&mut self, update: bool) {
@@ -771,6 +783,8 @@ pub struct HostRtEngine {
     measured: VecDeque<Measured>,
     compacted: Vec<Compacted>,
     compacted_at: u64,
+    thinning: Option<Thinning>,
+    thinned: (u32, u32, u64),
     flags_said: HashSet<(u32, bool, bool)>,
     settled: Option<(bool, u64)>,
     near: near::Near,
@@ -843,6 +857,8 @@ impl HostRtEngine {
             measured: VecDeque::new(),
             compacted: Vec::new(),
             compacted_at: 0,
+            thinning: None,
+            thinned: (0, 0, 0),
             flags_said: HashSet::new(),
             settled: Some((true, 0)),
             near: near::Near::default(),
@@ -998,6 +1014,9 @@ impl HostRtEngine {
             pool_used_mib = self.as_pool.used_bytes() >> 20,
             pool_spilled_mib = self.as_pool.spilled_bytes() >> 20,
             pool_in_ram_mib = self.as_pool_ram.stats().1 >> 20,
+            slabs_emptied = self.thinned.0,
+            slabs_not_emptied = self.thinned.1,
+            moved_kib = self.thinned.2 >> 10,
             loaded_trees = loaded.0,
             loaded_mib = loaded.1 >> 20,
             built_trees = built.0,
@@ -2498,9 +2517,20 @@ impl HostRtEngine {
     /// The card is done with these copies, so nothing recorded or sent from here on has to wait for them.
     fn take_compacted(&mut self, pinned: &mut PinnedResources) {
         let done: Vec<_> = self.compacted.extract_if(.., |c| Arc::strong_count(&c.list) == 1).collect();
-        for Compacted { va, from, to, sent, .. } in done {
+        for Compacted { va, from, to, sent, whole, .. } in done {
             let Some(from) = from.upgrade() else { continue };
-            let Some(e) = self.blases.get(&va).filter(|e| !e.left && Arc::ptr_eq(&e.as_obj, &from)) else { continue };
+            let Some(e) = self.blases.get(&va).filter(|e| (whole || !e.left) && Arc::ptr_eq(&e.as_obj, &from)) else { continue };
+            if whole {
+                if sent.load(Ordering::Relaxed) {
+                    let stays_left = e.left;
+                    let (flags, slot, history, bounds) = (e.vk_flags, e.compacted_slot.clone(), e.history, e.bounds.clone());
+                    self.insert_blas((0, 0), va, to, flags, slot, history, bounds, pinned);
+                    if stays_left {
+                        self.leave_structures(va, 1);
+                    }
+                }
+                continue;
+            }
             if !sent.load(Ordering::Relaxed) {
                 let asked = crate::d3d12x::backend::presents_completed();
                 self.measured.push_back(Measured { va, structure: Arc::downgrade(&from), asked });
@@ -2572,13 +2602,99 @@ impl HostRtEngine {
             pinned.push_as(src);
             pinned.push_as(Arc::clone(&dst));
             let (sent, list) = (Arc::clone(&sent), Arc::clone(&list));
-            self.compacted.push(Compacted { va: next.va, from: next.structure, to: dst, sent, list });
+            self.compacted.push(Compacted { va: next.va, from: next.structure, to: dst, sent, list, whole: false });
         }
         if moved != 0 {
             self.device.order_builds(cmd);
             self.remap.lock().when_sent(cmd, sync::turn(cmd), sent);
             pinned.done.push(list);
         }
+    }
+
+    /// Empties the pool's thinnest slab, a step a frame, so that its memory goes back.
+    fn thin_out(&mut self, cmd: VkCommandBuffer, pinned: &mut PinnedResources) {
+        let Some(cmd_copy) = self.device.ctx.dev.cmd_copy_acceleration_structure_khr else { return };
+        let now = crate::d3d12x::backend::presents_completed();
+        let Some(mut thin) = self.thinning.take() else {
+            if switches::THIN_POOL.on() && ray_tracing() && self.compacted.is_empty() {
+                self.thinning = self.as_pool.close_thinnest().map(|slab| Thinning { slab, since: now, left: None });
+            }
+            return;
+        };
+        if !self.as_pool.has_slab(thin.slab) {
+            self.thinned.0 += 1;
+            return;
+        }
+        let waited = now.wrapping_sub(thin.since);
+        // The lists that build what was put in last are behind by then.
+        if waited == 0 || thin.left.is_none() && waited < COMPACT_AFTER {
+            self.thinning = Some(thin);
+            return;
+        }
+        let left = thin.left.get_or_insert_with(|| {
+            let fixed = |e: &BlasEntry| e.vk_flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR == 0;
+            let inside = self.blases.iter().filter(|(_, e)| fixed(e) && self.as_pool.holds(thin.slab, &e.as_obj));
+            let inside: Vec<u64> = inside.map(|(&va, _)| va).collect();
+            let (mut fixed_mb, mut other, mut other_mb) = (0, 0, 0);
+            for e in self.blases.values().filter(|e| self.as_pool.holds(thin.slab, &e.as_obj)) {
+                if fixed(e) { fixed_mb += e.as_obj.size } else { other += 1; other_mb += e.as_obj.size }
+            }
+            tracing::info!(slab = thin.slab, used_kb = self.as_pool.slab_used(thin.slab) >> 10, movable = inside.len(), movable_kb = fixed_mb >> 10, updatable = other, updatable_kb = other_mb >> 10, "host_rt: a thin slab is emptied");
+            inside
+        });
+        if left.is_empty() {
+            // The lists with the copies may stand for longer than a few pictures.
+            if waited > THIN_PATIENCE && (self.compacted.is_empty() || waited > 10 * THIN_PATIENCE) {
+                let still: Vec<_> = self.blases.iter().filter(|(_, e)| self.as_pool.holds(thin.slab, &e.as_obj)).map(|(va, e)| (*va, e.left, e.vk_flags, Arc::strong_count(&e.as_obj))).take(6).collect();
+                let retired = self.remap.lock().retired_in(|s| self.as_pool.holds(thin.slab, s));
+                tracing::info!(slab = thin.slab, used_kb = self.as_pool.slab_used(thin.slab) >> 10, ?still, ?retired, waiting = self.compacted.len(), "host_rt: a thin slab stays");
+                self.as_pool.open_again(thin.slab);
+                self.thinned.1 += 1;
+            } else {
+                self.thinning = Some(thin);
+            }
+            return;
+        }
+        let (mut moved, mut copies) = (0, Vec::<(Arc<OwnedAs>, Arc<OwnedAs>)>::new());
+        let (sent, list) = (Arc::new(AtomicBool::new(false)), Arc::new(()));
+        while moved < COMPACT_STEP && let Some(va) = left.pop() {
+            let Some(e) = self.blases.get(&va).filter(|e| self.as_pool.holds(thin.slab, &e.as_obj)) else { continue };
+            let src = Arc::clone(&e.as_obj);
+            // Two addresses may name one structure, and still do so afterwards.
+            let to = match copies.iter().find(|(from, _)| Arc::ptr_eq(from, &src)) {
+                Some((_, to)) => Arc::clone(to),
+                None => {
+                    let made = create_as_in_pool(self.device.ctx, &self.as_pool, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, src.size);
+                    let Ok(mut made) = made else {
+                        left.clear();
+                        break;
+                    };
+                    made.title_bytes = src.title_bytes;
+                    let to = made.with_layout(src.layout.clone());
+                    to.shared.store(src.shared.load(Ordering::Relaxed), Ordering::Relaxed);
+                    if copies.is_empty() {
+                        self.device.order_builds(cmd);
+                    }
+                    crate::d3d12x::pass_time::inner(cmd, crate::d3d12x::pass_time::Inner::Structures);
+                    unsafe { cmd_copy(cmd, &copy_info(src.handle, to.handle, VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR)) };
+                    moved += src.size;
+                    pinned.push_as(Arc::clone(&src));
+                    pinned.push_as(Arc::clone(&to));
+                    copies.push((Arc::clone(&src), Arc::clone(&to)));
+                    to
+                }
+            };
+            let (sent, list) = (Arc::clone(&sent), Arc::clone(&list));
+            self.compacted.push(Compacted { va, from: Arc::downgrade(&src), to, sent, list, whole: true });
+        }
+        if moved != 0 {
+            self.device.order_builds(cmd);
+            self.remap.lock().when_sent(cmd, sync::turn(cmd), sent);
+            pinned.done.push(list);
+            self.thinned.2 += moved;
+        }
+        thin.since = now;
+        self.thinning = Some(thin);
     }
 
     /// The card faults on an address past the title's memory, and would end the run.
@@ -3449,6 +3565,7 @@ impl HostRtEngine {
         }
         self.move_pooled(cmd, rays, pinned);
         self.compact_measured(cmd, pinned);
+        self.thin_out(cmd, pinned);
         if let Some(followed) = self.follow_top(cmd, build, rays, vk_flags) {
             let moved = self.record_moved(cmd, build, vk_flags, followed, pinned, pending);
             if moved.is_err() {

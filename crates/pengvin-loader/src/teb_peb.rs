@@ -862,6 +862,8 @@ pub(crate) mod tests {
 
     use pengvin_pe::TlsInfo;
 
+    // Linux only: Windows gives each thread its own block itself.
+    #[cfg(not(windows))]
     fn gs_base() -> usize {
         let mut base = 0usize;
         // SAFETY: `ARCH_GET_GS` (0x1004) writes the gs base to `base`, a writable usize.
@@ -921,6 +923,7 @@ pub(crate) mod tests {
             .collect()
     }
 
+    #[cfg(not(windows))]
     fn host_threads_that_call_the_title_run_on_their_own_teb() {
         let (exe_base, dll_base) = set_up();
         let early = pengvin_win32::thread::spawn_title_thread("title thread", 0, tid);
@@ -979,6 +982,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn host_threads_get_their_own_teb_and_thread_notices() {
         in_own_process(

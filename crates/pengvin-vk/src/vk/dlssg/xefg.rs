@@ -91,6 +91,7 @@ impl Engine {
     ) -> Result<(), String> {
         let (prev, v) = self.previous.as_ref().ok_or("XeFG has no previous frame")?;
         let Some((mut ops, tensors)) = self.model.run(v, &g.values)? else {
+            super::HELD_BACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Ok(());
         };
         self.compute.record(

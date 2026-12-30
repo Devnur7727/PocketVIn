@@ -6,7 +6,7 @@ use super::CommandList;
 use crate::um::CELL;
 use crate::vk::ffi::VkCommandBuffer;
 
-pengvin_core::switch!(KEEP_UPLOADS = "dev.gpu.keep_uploads", Nvk, Live,
+pengvin_core::switch!(KEEP_UPLOADS = "dev.gpu.keep_uploads", NvidiaAndWindows, Live,
     "Copies small uploads as the title hands their list over, so that a card more than a frame behind does not read the next frame's.");
 
 const CHUNK: usize = 256 << 10;

@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::panic::Location;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use pengvin_core::diagnostics::gpu::Owner;
@@ -204,9 +204,33 @@ fn dll_freeing(device: usize, memory: u64) {
     }
 }
 
+/// Whether the driver takes what an allocation is worth to us.
+static RANKED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn driver_ranks() {
+    RANKED.store(true, Ordering::Relaxed);
+}
+
+/// Which goes into the PC's memory first when Windows' limit for the card is near: streamed textures. Ray tracing
+/// structures, render targets and the title's own memory are read all over every picture and stay as long as there is room.
+fn worth(site: Site) -> f32 {
+    if site == Site::TextureHeap { 0.25 } else { 0.9 }
+}
+
 unsafe extern "system" fn allocate(device: VkDevice, info: *const VkMemoryAllocateInfo, host: *const c_void, out: *mut VkDeviceMemory) -> VkResult {
     let Some(real) = REAL.get() else { return VK_ERROR_INITIALIZATION_FAILED };
-    let res = unsafe { (real.allocate)(device, info, host, out) };
+    let res = if cfg!(windows) && RANKED.load(Ordering::Relaxed) {
+        let asked = unsafe { &*info };
+        let ranked = VkMemoryPriorityAllocateInfoEXT {
+            sType: VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT,
+            pNext: asked.pNext,
+            priority: worth(NEXT.get().site),
+        };
+        let info = VkMemoryAllocateInfo { pNext: (&raw const ranked).cast(), ..*asked };
+        unsafe { (real.allocate)(device, &info, host, out) }
+    } else {
+        unsafe { (real.allocate)(device, info, host, out) }
+    };
     let tag = NEXT.replace(Tag::of(Site::Untagged));
     if res == VK_SUCCESS {
         let (info, memory) = unsafe { (&*info, *out) };

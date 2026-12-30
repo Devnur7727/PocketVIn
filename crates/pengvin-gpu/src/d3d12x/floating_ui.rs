@@ -1,5 +1,6 @@
 use super::backend::{NativeImageHandle, PresentPlane, VkViewport};
 use super::descriptors::encode_cbv_vsharp;
+use super::list::DrawCall;
 use super::descriptors::native::decode_vsharp_range;
 use super::pipeline::PipelineState;
 use crate::vk::compose::{
@@ -273,6 +274,43 @@ pub(super) fn present(planes: &[PresentPlane], frame: u64) {
     floating::publish(image, frame, phases);
 }
 
+/// (Test) `PENGVIN_TEST_HUD=1` writes down each kind of draw into the UI image once a second: its shader, layout, how many
+/// at once, its constants' rows and where it lies.
+pub(super) fn note_hud(pso: &PipelineState, viewport: VkViewport, table: u32, vertex: [u32; 4], call: DrawCall) {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("PENGVIN_TEST_HUD").is_some());
+    static SEEN: Mutex<Option<(std::time::Instant, std::collections::HashSet<(u32, u32, String)>)>> = Mutex::new(None);
+    if !*ON {
+        return;
+    }
+    let id = pso.graphics_programs().and_then(|p| p.first().map(|(_, s, _)| s.program_id())).unwrap_or(0);
+    let slots: Vec<String> = (0..4usize)
+        .map(|k| {
+            let Some(cb) = read::<[u32; 4]>(table as usize + k * 32) else { return "-".into() };
+            let rest = read::<[u32; 4]>(table as usize + k * 32 + 16).unwrap_or_default();
+            let view = super::descriptors::mirror::buffer::view(cb, || rest);
+            let place = decode_vsharp_range(view).and_then(|(at, len, stride)| {
+                let rows: [f32; 8] = read(at as usize + 32)?;
+                Some(format!("len {len} stride {stride} centre {:?}", bounds(viewport, rows).0))
+            });
+            format!("{:#x}/{:#x}: {}", cb[2], view[2], place.unwrap_or_default())
+        })
+        .collect();
+    let what = match call {
+        DrawCall::Indexed { count, instances, .. } => format!("indexed {count} x{instances}"),
+        DrawCall::Vertices { count, instances, .. } => format!("vertices {count} x{instances}"),
+        _ => "other".into(),
+    };
+    let mut seen = SEEN.lock().unwrap();
+    let (since, kinds) = seen.get_or_insert_with(|| (std::time::Instant::now(), Default::default()));
+    if since.elapsed().as_secs() >= 1 {
+        *since = std::time::Instant::now();
+        kinds.clear();
+    }
+    if kinds.len() < 400 && kinds.insert((id, vertex[1] >> 16, slots.concat())) {
+        tracing::info!(shader = format_args!("{id:#010x}"), stride = vertex[1] >> 16, call = what, slots = ?slots, "hud test");
+    }
+}
+
 // Only screen-space HUD draws can be inset on ultrawide displays.
 // These shader layouts do not participate in marker tracking.
 pub(super) fn hud_offset(
@@ -295,6 +333,9 @@ pub(super) fn hud_offset(
         (0x417d_49da, 16) => (0, None),
         (0xd851_6a29, 16) => (0, Some(96)),
         (0x1b9c_2eb1, 12) => (0, Some(48)),
+        // Small text drawn from pictures of letters, and a shape under a mask: a tip has both beside those above.
+        (0x1f0c_fcd8, 20) => (1, None),
+        (0xcc5e_dfab, 12) => (2, None),
         _ => return None,
     };
     let dx = crate::frame::hud_inset(image.width, image.height)?;

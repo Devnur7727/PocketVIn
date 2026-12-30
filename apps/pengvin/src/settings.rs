@@ -919,7 +919,7 @@ pengvin_core::section! {
         #[help = "Turns off all of the title's sound."]
         pub mute: bool = false,
         #[title = "DualSense Speaker"]
-        #[help = "Play voices over USB or Bluetooth, with the main output as a fallback."]
+        #[help = "Play voices on the controller over USB or Bluetooth. On Windows the main output plays them too."]
         pub controller_speaker: bool = true,
         #[title = "Speakers"]
         #[help = "Auto uses the default output’s speaker layout and falls back to stereo."]
@@ -995,6 +995,9 @@ pengvin_core::section! {
         #[title = "Vehicle Camera Auto-Center"]
         #[help = "The camera turns back behind the vehicle by itself. Off, it stays where you leave it."]
         pub vehicle_camera_centers: bool = true,
+        #[title = "Keep Mouse in Window"]
+        #[help = "Off, the pointer can leave for another screen in menus and on the map. While the mouse turns the camera it stays in the window."]
+        pub mouse_in_window: bool = true,
         #[title = "Mouse Capture for Mods"]
         #[help = "Keep the pointer in the window when keyboard and mouse controls are off."]
         pub mouse_capture: bool = false,
@@ -3178,6 +3181,8 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool) 
         fixed_output: output.filter(|_| measurement),
         output,
     });
+    #[cfg(windows)]
+    pengvin_win32::window::keep_pointer(s.input.mouse_in_window);
     rico::settings::install(rico::settings::Settings {
         keyboard_mouse: s.input.keyboard_mouse,
         style: s.input.style,

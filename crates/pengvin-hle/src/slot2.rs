@@ -1242,7 +1242,62 @@ pub struct Um {
     pools: HashMap<u64, u32>,
 }
 
+/// The pools a span is made of. The card's driver on Windows keeps the address of freed memory, and what is kept there
+/// serves only a pool of the very same size: so a span of two or three chunks is as many pools, of a chunk each (the last
+/// one with the rest), and whichever part is wanted next finds its own. From 256 MiB on the address comes back at once.
+fn pools_of(at: u64, len: u64) -> impl Iterator<Item = (u64, u64)> {
+    // (Test) `PENGVIN_TEST_SLOT2_WHOLE=1`: one pool, as up to 0.1.19.
+    static WHOLE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("PENGVIN_TEST_SLOT2_WHOLE").is_some());
+    let n = if cfg!(windows) && len < 4 * CHUNK && !*WHOLE { (len / CHUNK).max(1) } else { 1 };
+    (0..n).map(move |i| (at + i * CHUNK, if i + 1 == n { len - i * CHUNK } else { CHUNK }))
+}
+
 impl Um {
+    fn commit_pool(&mut self, at: u64, len: u64) -> bool {
+        let origin = pengvin_gpu::um::Origin::TitleCommitted;
+        let Some(id) = pengvin_gpu::um::pool_whole(len, at as usize, origin) else {
+            return false;
+        };
+        if self.show(at, len, id) {
+            return true;
+        }
+        if cfg!(unix) {
+            return false;
+        }
+        // Where freed card memory still lies after the wait for it, other memory would wait as long for nothing.
+        #[cfg(windows)]
+        if pengvin_linux::mem::any_lent(at as usize, len as usize) {
+            return false;
+        }
+        // The driver would not map card memory there: RAM, then, copied to the card.
+        pengvin_gpu::um::pool(len, true, true, origin).is_some_and(|(id, _)| self.show(at, len, id))
+    }
+
+    fn release_pool(&mut self, at: u64, len: u64) {
+        let Some(id) = self.pools.remove(&at) else {
+            return;
+        };
+        use pengvin_gpu::mapping_record as record;
+        record::asked(
+            record::Kind::Released,
+            [record::Range {
+                to: at,
+                len,
+                source: record::Source::Hidden,
+            }],
+        );
+        // The card may still read the chunk in work submitted before the title's free: its
+        // unmap waits in order behind that work, and the pool, let go of first, goes with it.
+        pengvin_gpu::um::pool_gone(id);
+        pengvin_gpu::um::defer_in_order(|| {
+            pengvin_gpu::um::hide_pages(
+                at as usize,
+                len as usize,
+                pengvin_gpu::host_rt::Hider::Release,
+            )
+        });
+    }
+
     /// Shows the title the whole of pool `id` at `at`; the pool is gone where it cannot be.
     fn show(&mut self, at: u64, len: u64, id: u32) -> bool {
         use pengvin_gpu::mapping_record as record;
@@ -1271,7 +1326,8 @@ impl Um {
 impl Backing for Um {
     #[cfg(windows)]
     fn lost(&self, at: u64, len: u64) -> bool {
-        pengvin_linux::mem::is_lost(at as usize, len as usize)
+        // Or card memory of a chunk that is gone still lies there, and the driver does not give the address back.
+        pengvin_linux::mem::is_lost(at as usize, len as usize) || pengvin_linux::mem::any_lent(at as usize, len as usize)
     }
 
     fn commit(&mut self, at: u64, len: u64, cpu_only: bool) -> bool {
@@ -1297,18 +1353,15 @@ impl Backing for Um {
             }
             return true;
         }
-        let origin = pengvin_gpu::um::Origin::TitleCommitted;
-        let Some(id) = pengvin_gpu::um::pool_whole(len, at as usize, origin) else {
-            return false;
-        };
-        if self.show(at, len, id) {
-            return true;
+        for (n, (from, part)) in pools_of(at, len).enumerate() {
+            if !self.commit_pool(from, part) {
+                for (from, part) in pools_of(at, len).take(n) {
+                    self.release_pool(from, part);
+                }
+                return false;
+            }
         }
-        if cfg!(unix) {
-            return false;
-        }
-        // The driver would not map card memory there: RAM, then, copied to the card.
-        pengvin_gpu::um::pool(len, true, true, origin).is_some_and(|(id, _)| self.show(at, len, id))
+        true
     }
 
     fn release(&mut self, at: u64, len: u64, cpu_only: bool) {
@@ -1324,28 +1377,9 @@ impl Backing for Um {
             }
             return;
         }
-        let Some(id) = self.pools.remove(&at) else {
-            return;
-        };
-        use pengvin_gpu::mapping_record as record;
-        record::asked(
-            record::Kind::Released,
-            [record::Range {
-                to: at,
-                len,
-                source: record::Source::Hidden,
-            }],
-        );
-        // The card may still read the chunk in work submitted before the title's free: its
-        // unmap waits in order behind that work, and the pool, let go of first, goes with it.
-        pengvin_gpu::um::pool_gone(id);
-        pengvin_gpu::um::defer_in_order(|| {
-            pengvin_gpu::um::hide_pages(
-                at as usize,
-                len as usize,
-                pengvin_gpu::host_rt::Hider::Release,
-            )
-        });
+        for (from, part) in pools_of(at, len) {
+            self.release_pool(from, part);
+        }
     }
 }
 
@@ -1408,8 +1442,35 @@ pub extern "win64" fn reserve_heap(
     at
 }
 
+/// (Test) `PENGVIN_TEST_SLOT2_REUSE=1`: 60 s after the start a span of two chunks is taken and freed, and 3 s later one
+/// of a chunk is taken where it was. What closed the game of a player with an RX 6800 XT (29 December).
+fn try_reuse(guest: usize) {
+    static ON: LazyLock<Option<Instant>> = LazyLock::new(|| std::env::var_os("PENGVIN_TEST_SLOT2_REUSE").map(|_| Instant::now()));
+    static STEP: std::sync::Mutex<u8> = std::sync::Mutex::new(0);
+    let Some(start) = *ON else { return };
+    let (Ok(mut step), secs) = (STEP.lock(), start.elapsed().as_secs()) else { return };
+    let mib = match (*step, secs) {
+        (0, 60..) => 100,
+        (1, 63..) => 60,
+        _ => return,
+    };
+    *step += 1;
+    drop(step);
+    // The heap itself: a sub-heap keeps its memory.
+    let guest = heap().arenas.iter().find(|(_, a)| a.root).map_or(guest, |(&root, _)| root);
+    let began = Instant::now();
+    // SAFETY: the title's allocator object, as in its own call right after.
+    let va = unsafe { heap().alloc_low(guest, mib << 20, 1 << 16, false) };
+    tracing::info!(va = format_args!("{va:#x}"), mib, ms = began.elapsed().as_millis() as u64, "slot 2 test: a span is taken and freed");
+    if va != 0 {
+        // SAFETY: as above.
+        unsafe { heap().free(guest, va) };
+    }
+}
+
 pub extern "win64" fn alloc_low(guest: usize, size: u64, align: u64) -> u64 {
     let cpu_only = take_cpu_only();
+    try_reuse(guest);
     // SAFETY: the title calls it on its allocator object.
     let va = unsafe { heap().alloc_low(guest, size, align, cpu_only) };
     clear(guest, va, size, cpu_only);

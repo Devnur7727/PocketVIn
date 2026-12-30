@@ -24,6 +24,8 @@ struct Stored {
     evidence_seen: u64,
     report_states: std::collections::BTreeMap<String, String>,
     fluxer_dismissed: bool,
+    /// The notice about WingVIn's own Fluxer server was answered.
+    fluxer_invite_dismissed: bool,
     /// Off until it has been tried: updates remove cargo's earlier builds of PengVIn's crates
     /// before building (`install.sh --clean-builds`). Set only by editing gui.json for now.
     clean_builds: bool,
@@ -92,6 +94,7 @@ impl Default for Stored {
             evidence_seen: 0,
             report_states: std::collections::BTreeMap::new(),
             fluxer_dismissed: false,
+            fluxer_invite_dismissed: false,
             clean_builds: false,
             card_dismissed: None,
             lab_gpu: None,
@@ -182,6 +185,14 @@ impl Preferences {
 
     pub fn dismiss_fluxer(&mut self) -> Result<(), Failure> {
         self.update(|stored| stored.fluxer_dismissed = true)
+    }
+
+    pub fn fluxer_invite_dismissed(&self) -> bool {
+        self.stored.fluxer_invite_dismissed
+    }
+
+    pub fn dismiss_fluxer_invite(&mut self) -> Result<(), Failure> {
+        self.update(|stored| stored.fluxer_invite_dismissed = true)
     }
 
     pub fn clean_builds(&self) -> bool {

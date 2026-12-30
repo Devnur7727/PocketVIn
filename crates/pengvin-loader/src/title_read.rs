@@ -374,15 +374,40 @@ core::arch::global_asm!(
     //   rdx = args (*const [u64; 8])
     //   r8  = recovery (*mut CallRecovery)
     //   r9  = out_ret (*mut u64)
+    // The unwind data name `guarded_call_fault`: Windows asks it about a fault below once every frame in between has declined.
+    ".seh_proc pengvin_title_guarded_call",
     "pengvin_title_guarded_call:",
     "push rbp",
+    ".seh_pushreg rbp",
     "push rbx",
+    ".seh_pushreg rbx",
     "push rdi",
+    ".seh_pushreg rdi",
     "push rsi",
+    ".seh_pushreg rsi",
     "push r12",
+    ".seh_pushreg r12",
     "push r13",
+    ".seh_pushreg r13",
     "push r14",
+    ".seh_pushreg r14",
     "push r15",
+    ".seh_pushreg r15",
+    // Entry rsp % 16 == 8; after 8 pushes still 8 mod 16 -> sub 0xe8 gives 16-byte aligned rsp:
+    //   0x00..0x40 shadow space and arguments 4..7, 0x40..0xe0 xmm6 to xmm15, which a fault leaves as they were then.
+    "sub rsp, 0xe8",
+    ".seh_stackalloc 0xe8",
+    ".seh_endprologue",
+    "movaps [rsp + 0x40], xmm6",
+    "movaps [rsp + 0x50], xmm7",
+    "movaps [rsp + 0x60], xmm8",
+    "movaps [rsp + 0x70], xmm9",
+    "movaps [rsp + 0x80], xmm10",
+    "movaps [rsp + 0x90], xmm11",
+    "movaps [rsp + 0xa0], xmm12",
+    "movaps [rsp + 0xb0], xmm13",
+    "movaps [rsp + 0xc0], xmm14",
+    "movaps [rsp + 0xd0], xmm15",
     "mov rdi, rcx",
     "mov rsi, rdx",
     "mov r13, r8",
@@ -395,8 +420,6 @@ core::arch::global_asm!(
     "mov [r13 + 0x28], r14",
     "mov [r13 + 0x30], r15",
     "stmxcsr dword ptr [r13 + 0x38]",
-    // Entry rsp % 16 == 8; after 8 pushes still 8 mod 16 -> sub 0x48 gives 16-byte aligned rsp.
-    "sub rsp, 0x48",
     "mov rax, [rsi + 0x20]",
     "mov [rsp + 0x20], rax",
     "mov rax, [rsi + 0x28]",
@@ -413,7 +436,7 @@ core::arch::global_asm!(
     "mov dword ptr [r13 + 0x3C], 1",
     "call rax",
     "mov dword ptr [r13 + 0x3C], 0",
-    "add rsp, 0x48",
+    "add rsp, 0xe8",
     "mov [r12], rax",
     "xor eax, eax",
     "pop r15",
@@ -425,11 +448,24 @@ core::arch::global_asm!(
     "pop rbx",
     "pop rbp",
     "ret",
+    ".seh_handler {fault}, @except",
+    ".seh_endproc",
 
     ".globl pengvin_title_guarded_call_abort",
     "pengvin_title_guarded_call_abort:",
     "mov dword ptr [r13 + 0x3C], 0",
     "ldmxcsr dword ptr [r13 + 0x38]",
+    "movaps xmm6, [rsp + 0x40]",
+    "movaps xmm7, [rsp + 0x50]",
+    "movaps xmm8, [rsp + 0x60]",
+    "movaps xmm9, [rsp + 0x70]",
+    "movaps xmm10, [rsp + 0x80]",
+    "movaps xmm11, [rsp + 0x90]",
+    "movaps xmm12, [rsp + 0xa0]",
+    "movaps xmm13, [rsp + 0xb0]",
+    "movaps xmm14, [rsp + 0xc0]",
+    "movaps xmm15, [rsp + 0xd0]",
+    "add rsp, 0xe8",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -439,7 +475,32 @@ core::arch::global_asm!(
     "pop rbx",
     "pop rbp",
     "ret",
+    fault = sym guarded_call_fault,
 );
+
+/// Windows' frame handler of `pengvin_title_guarded_call`: the last chance for a hardware fault in the called function.
+///
+/// # Safety
+/// The dispatcher's arguments to an exception handler.
+#[cfg(windows)]
+unsafe extern "win64" fn guarded_call_fault(
+    record: *mut crate::seh::ExceptionRecord,
+    _frame: u64,
+    context: *mut crate::seh::Context,
+    _dispatcher: *mut std::ffi::c_void,
+) -> i32 {
+    const UNWINDING: u32 = 0x66;
+    const CONTINUE_EXECUTION: i32 = 0;
+    const CONTINUE_SEARCH: i32 = 1;
+    // SAFETY: the dispatcher's live record and context, the context ours to change.
+    let (record, context) = unsafe { (&*record, &mut *context) };
+    // SAFETY: as above; the frame the recovery goes back to is this handler's own.
+    if record.flags & UNWINDING == 0 && unsafe { try_recover_guarded_seh(record, context) } {
+        CONTINUE_EXECUTION
+    } else {
+        CONTINUE_SEARCH
+    }
+}
 
 unsafe extern "C" {
     fn pengvin_title_guarded_call(

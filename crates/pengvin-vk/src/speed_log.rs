@@ -19,6 +19,9 @@ const UNEVEN: u64 = 3;
 static COUNTS: [AtomicU32; STEPS] = [const { AtomicU32::new(0) }; STEPS];
 static ELAPSED_NS: AtomicU64 = AtomicU64::new(0);
 static LONGEST_NS: AtomicU64 = AtomicU64::new(0);
+/// A stop the player sees as one, in ms, not yet written to the log; and from what length on it gets a line of its own.
+static STOP: AtomicU64 = AtomicU64::new(0);
+const STOP_NS: u64 = 400_000_000;
 static PAUSES: AtomicU32 = AtomicU32::new(0);
 static UNEVEN_PAIRS: AtomicU32 = AtomicU32::new(0);
 /// Nanoseconds the title's frames waited in line behind other work, as the frame's own timing counts it.
@@ -60,6 +63,10 @@ pub fn presented() {
             if let Err(why) = std::thread::Builder::new().name("speed log".into()).spawn(tell) {
                 tracing::warn!(%why, "the speed is not written to the log");
             }
+            #[cfg(windows)]
+            if let Some(asked) = std::env::var("PENGVIN_TEST_BALLAST").ok().and_then(|said| ballast(&said)) {
+                let _ = std::thread::Builder::new().name("ballast".into()).spawn(move || carry(asked));
+            }
         });
         return;
     }
@@ -68,6 +75,9 @@ pub fn presented() {
     COUNTS[((took / STEP_NS) as usize).min(STEPS - 1)].fetch_add(1, Relaxed);
     ELAPSED_NS.fetch_add(took, Relaxed);
     LONGEST_NS.fetch_max(took, Relaxed);
+    if took >= STOP_NS {
+        STOP.store(took / 1_000_000, Relaxed);
+    }
     if took >= PAUSE_NS {
         PAUSES.fetch_add(1, Relaxed);
     }
@@ -116,6 +126,49 @@ fn each([count, ns]: [u64; 2], frames: u64) -> String {
     format!("{:.2} ms in {:.1}", ns as f64 / 1e6 / frames as f64, count as f64 / frames as f64)
 }
 
+/// (Test) `PENGVIN_TEST_BALLAST=<MB>,<s>`: from 45 s after the first picture, so much card memory is taken and given back by turns, for so
+/// many seconds each (`PENGVIN_TEST_BALLAST_FROM`: another start than 45 s): a full card, on which Windows moves blocks out and brings them back.
+#[cfg(windows)]
+fn ballast(said: &str) -> Option<(u64, u64)> {
+    let (mb, seconds) = said.split_once(',')?;
+    Some((mb.parse().ok()?, seconds.parse().ok()?))
+}
+
+#[cfg(windows)]
+fn carry((mb, seconds): (u64, u64)) {
+    use crate::vk::ffi::{VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_SUCCESS, VkMemoryAllocateInfo};
+    const PIECE: u64 = 64 << 20;
+    let Ok(ctx) = crate::vk::VkContext::global() else { return };
+    let types = &ctx.memory_properties.memoryTypes[..ctx.memory_properties.memoryTypeCount as usize];
+    let Some(kind) = types.iter().position(|kind| kind.propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) else { return };
+    std::thread::sleep(Duration::from_secs(std::env::var("PENGVIN_TEST_BALLAST_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(45)));
+    loop {
+        let mut held = Vec::new();
+        for _ in 0..mb >> 6 {
+            let info = VkMemoryAllocateInfo {
+                sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                pNext: std::ptr::null(),
+                allocationSize: PIECE,
+                memoryTypeIndex: kind as u32,
+            };
+            let mut memory = 0;
+            // SAFETY: a plain allocation of the live device.
+            if unsafe { (ctx.dev.allocate_memory)(ctx.device, &info, std::ptr::null(), &mut memory) } != VK_SUCCESS {
+                break;
+            }
+            held.push(memory);
+        }
+        tracing::info!(mb = held.len() << 6, windows = windows_budget(), "(test) ballast taken");
+        std::thread::sleep(Duration::from_secs(seconds));
+        for memory in held {
+            // SAFETY: made above and never used.
+            unsafe { (ctx.dev.free_memory)(ctx.device, memory, std::ptr::null()) };
+        }
+        tracing::info!(windows = windows_budget(), "(test) ballast given back");
+        std::thread::sleep(Duration::from_secs(seconds));
+    }
+}
+
 /// The card's sensors are asked in the last seconds of a stretch only: AMD's driver holds the processor for it.
 const SENSORS: Duration = Duration::from_secs(4);
 
@@ -126,6 +179,10 @@ fn tell() {
     let mut card = Means::default();
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        let stop = STOP.swap(0, Relaxed);
+        if stop != 0 {
+            tracing::warn!("speed: no picture for {stop} ms, over within the last second; Windows allows: {}", windows_budget());
+        }
         #[cfg(windows)]
         if since.elapsed() + SENSORS >= EVERY
             && let Some(ctx) = crate::console_side::context()
@@ -193,12 +250,17 @@ fn tell() {
 pub fn windows_budget() -> String {
     #[cfg(windows)]
     if let Some(ctx) = crate::console_side::context() {
-        use pengvin_core::gpu::{SharedMemory, card_memory, shared_memory};
+        use pengvin_core::gpu::{SharedMemory, card_memory, moved_out, shared_memory};
         let ids = ctx.host().card;
         let said = |room: Option<SharedMemory>| {
             room.map_or("?".to_owned(), |room| format!("{} of {} MB", room.used >> 20, room.budget >> 20))
         };
-        return format!("card {}, shared {}", said(card_memory(ids.vendor, ids.device)), said(shared_memory(ids.vendor, ids.device)));
+        let moved = moved_out(ids.vendor, ids.device).map_or("?".to_owned(), |by| (by.iter().sum::<u64>() >> 20).to_string());
+        return format!(
+            "card {}, of it moved out by Windows {moved} MB, shared {}",
+            said(card_memory(ids.vendor, ids.device)),
+            said(shared_memory(ids.vendor, ids.device))
+        );
     }
     "?".to_owned()
 }

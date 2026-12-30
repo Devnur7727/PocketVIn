@@ -13,6 +13,10 @@ const LEAST_PINCHED: u64 = 3 * GIB / 2;
 /// 340 MiB more, 58 of them RAM (28 December). Held at 2 GiB, models went missing and textures stayed blurred.
 const LEAST_STREAM_WINDOWS: u64 = 5 * GIB;
 const LEAST_PINCHED_WINDOWS: u64 = 9 * GIB / 2;
+/// With less than this left above where streaming shrinks, what it has not used for a while is given back already.
+const TIGHT_ROOM: u64 = 2 * GIB;
+/// What stays free of Windows' "shared GPU memory", as `shrink_floor` keeps of the RAM.
+const WINDOWS_SHARE_LEFT: u64 = 256 * MIB;
 const CPU_CHUNKS_MOST: u64 = 2 * GIB;
 const TIGHT_GTT: u64 = 12 * GIB;
 const SLACK: u64 = 128 * MIB;
@@ -90,6 +94,11 @@ impl Machine {
     }
 
     fn gtt_margin(self) -> u64 {
+        // Windows counts half the RAM as the card's, and of 8 GiB there the title alone takes 6.8: with 1 GiB to be kept
+        // free a PC with 16 GB was short for as long as it played, and its textures stayed blurred with RAM to spare.
+        if self.pages_out() {
+            return WINDOWS_SHARE_LEFT.min(self.gtt / 4);
+        }
         (self.gtt / 16).max(GIB).min(self.gtt / 4)
     }
 
@@ -198,6 +207,7 @@ struct Shared {
 static SHARED: OnceLock<Shared> = OnceLock::new();
 static RAM_SHORT: AtomicBool = AtomicBool::new(false);
 static GTT_SHORT: AtomicBool = AtomicBool::new(false);
+static RAM_TIGHT: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn machine() -> Option<Machine> {
     SHARED.get().map(|shared| shared.machine)
@@ -205,6 +215,11 @@ pub(crate) fn machine() -> Option<Machine> {
 
 pub(crate) fn ram_short() -> bool {
     RAM_SHORT.load(Ordering::Relaxed)
+}
+
+/// Whether RAM is not short yet, but near it, on a PC whose card has memory of its own.
+pub(crate) fn ram_tight() -> bool {
+    RAM_TIGHT.load(Ordering::Relaxed)
 }
 
 pub(crate) fn gtt_short() -> bool {
@@ -280,10 +295,38 @@ fn card_share(gpu: &pengvin_core::gpu::Gpu) -> Option<u64> {
 fn windows_share(vendor: u32, device: u32) -> Option<(u64, u64)> {
     static ASKED: OnceLock<Option<u64>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| std::env::var("PENGVIN_TEST_SHARED_GIB").ok()?.parse::<u64>().ok().map(|gib| gib * GIB));
-    let share = pengvin_core::gpu::shared_memory(vendor, device)?;
+    let mut share = pengvin_core::gpu::shared_memory(vendor, device)?;
+    if (share.budget, share.used) == (0, 0) {
+        // A graphics chip in the processor: Windows keeps one count for all the memory it uses.
+        share = pengvin_core::gpu::card_memory(vendor, device)?;
+    }
     let total = asked.unwrap_or(share.total);
-    let budget = share.budget.saturating_sub(share.total.saturating_sub(total));
-    Some((total, total.saturating_sub(budget.saturating_sub(share.used))))
+    Some((total, share_taken(total, share.total, share.budget, share.used)))
+}
+
+/// What is not free any more of `total`, which stands for the `real` bytes that Windows' budget is made from.
+#[cfg(windows)]
+fn share_taken(total: u64, real: u64, budget: u64, used: u64) -> u64 {
+    let budget = budget.saturating_sub(real.saturating_sub(total));
+    total.saturating_sub(budget.saturating_sub(used))
+}
+
+#[cfg(all(test, windows))]
+mod windows_share_tests {
+    use super::*;
+
+    /// Ryzen AI Max 385, 32 GB, 8 GiB of them set apart: 0 of 0 shared, 11831 of 19354 MiB in one count.
+    #[test]
+    fn a_chip_with_one_count_is_not_full() {
+        let machine = Machine { ram: 24215 * MIB, carve_out: 8014 * MIB, gtt: 12107 * MIB, integrated: true };
+        let reading = |gtt_used| Reading { available: 8330 * MIB, gtt_used };
+        let asked_wrongly = share_taken(machine.gtt, machine.gtt, 0, 0);
+        assert!(machine.deficit(reading(asked_wrongly)) > 0);
+        let taken = share_taken(machine.gtt, machine.gtt, 19354 * MIB, 11831 * MIB);
+        assert_eq!(machine.deficit(reading(taken)), 0);
+        let full = share_taken(machine.gtt, machine.gtt, 19354 * MIB, 19000 * MIB);
+        assert!(machine.deficit(reading(full)) > 0);
+    }
 }
 
 #[cfg(unix)]
@@ -419,6 +462,7 @@ fn guard() {
         let gtt_short = shared.machine.gtt.saturating_sub(now.gtt_used) < shared.machine.gtt_margin();
         RAM_SHORT.store(near_limit || now.available < shared.machine.shrink_floor(), Ordering::Relaxed);
         GTT_SHORT.store(gtt_short, Ordering::Relaxed);
+        RAM_TIGHT.store(shared.machine.pages_out() && now.available < shared.machine.shrink_floor() + TIGHT_ROOM, Ordering::Relaxed);
         match guard.step(now, stream, at) {
             Step::Stop => stop(shared.machine, now, stream),
             Step::Hold(Some(target)) => {

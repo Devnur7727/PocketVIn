@@ -209,6 +209,9 @@ pub fn previous(root: &Path) -> Option<List> {
 
 /// The project updates come from when `update.toml` names none: its Radicle id, empty while it has none.
 const PROJECT: &str = include_str!("update-from.txt");
+/// The same files at the project's main home, a Forgejo site: `host/owner/project`. Asked first; Radicle is the way that
+/// stays when it is gone.
+const HOME: &str = include_str!("update-home.txt");
 /// A public Radicle node that is asked over HTTPS; it sends on to one that has the project.
 const NODE: &str = "seed.radicle.garden";
 /// Asked in turn when [`NODE`] does not answer or does not have the project.
@@ -219,20 +222,32 @@ const OTHER_NODES: [&str; 2] = ["iris.radicle.xyz", "rosa.radicle.xyz"];
 pub enum Source {
     /// A local folder that holds `update.txt` and the parts (a test, or a copy on a stick).
     Folder(PathBuf),
+    /// The files of the latest release of a public project on a Forgejo site: `host/owner/project`. The release for
+    /// players holds the ZIP alone; the files lie in the pre-release `update-` and its name, made public before it.
+    Forge(String),
     /// The files at the head of a public Radicle project, `rid` without its `rad:`.
     Radicle { node: String, rid: String },
 }
 
 impl Source {
-    /// From `update.toml` in `root`, else the project built in; None where neither names one.
+    /// The one `update.toml` in `root` names, else those built in, in the order they are asked.
     ///
     /// ```toml
     /// project = "rad:z..."             # or folder = 'D:\updates'
     /// node = "seed.radicle.garden"
     /// ```
-    pub fn configured(root: &Path) -> Result<Option<Self>, String> {
+    pub fn configured(root: &Path) -> Result<Vec<Self>, String> {
         let text = std::fs::read_to_string(root.join(SETTINGS)).unwrap_or_default();
-        Self::named(root, &text, PROJECT.trim())
+        Self::all(root, &text, HOME.trim(), PROJECT.trim())
+    }
+
+    fn all(root: &Path, text: &str, home: &str, project: &str) -> Result<Vec<Self>, String> {
+        if let Some(named) = Self::named(root, text, "")? {
+            return Ok(vec![named]);
+        }
+        let home = (!home.is_empty()).then(|| Self::Forge(home.to_owned()));
+        // The node named alone is Radicle's.
+        Ok(home.into_iter().chain(Self::named(root, text, project)?).collect())
     }
 
     fn named(root: &Path, text: &str, project: &str) -> Result<Option<Self>, String> {
@@ -258,13 +273,13 @@ impl Source {
 }
 
 /// The project is not public, or no node that was asked has it: nothing to update from yet.
-const NOT_THERE: &str = "WingVIn's project was not found on the Radicle network";
+const NOT_THERE: &str = "WingVIn's project was not found where updates are kept";
 
 /// A source with what it takes to ask it.
 pub struct Fetch {
     source: Source,
     agent: ureq::Agent,
-    /// Radicle: where the files of the head are. One commit throughout, so a publication in between changes nothing.
+    /// Not a folder: where the files of the head are. One commit throughout, so a publication in between changes nothing.
     files: String,
     /// The folder of the source the files are in: [`NIGHTLY`], or none for the stable version.
     place: &'static str,
@@ -283,6 +298,15 @@ impl Fetch {
             .timeout_read(std::time::Duration::from_secs(30))
             .build();
         let mut fetch = Self { source, agent, files: String::new(), place: "" };
+        if let Source::Forge(project) = &fetch.source {
+            let (host, name) = project.split_once('/').ok_or("the update server is not named rightly")?;
+            let answer = fetch.ask(&format!("https://{host}/api/v1/repos/{name}/releases/latest")).and_then(|reply| answered(reply, release));
+            fetch.files = match answer {
+                Ok(tag) => format!("https://{project}/releases/download/update-{tag}"),
+                Err(why) if why == NOT_THERE => return Ok(None),
+                Err(why) => return Err(why),
+            };
+        }
         if let Source::Radicle { node, rid } = &fetch.source {
             let others = if node == NODE { &OTHER_NODES[..] } else { &[] };
             let nodes: Vec<&str> = std::iter::once(node.as_str()).chain(others.iter().copied()).collect();
@@ -299,11 +323,7 @@ impl Fetch {
     fn first_with(&self, rid: &str, nodes: &[&str]) -> Result<Option<String>, String> {
         let (mut absent, mut first) = (false, None);
         for node in nodes {
-            let answer = self.ask(&format!("https://{node}/api/v1/repos/rad:{rid}")).and_then(|reply| {
-                let mut text = String::new();
-                reply.take(1 << 20).read_to_string(&mut text).map_err(offline)?;
-                head(&text).ok_or_else(|| "the Radicle node's answer could not be read".to_owned())
-            });
+            let answer = self.ask(&format!("https://{node}/api/v1/repos/rad:{rid}")).and_then(|reply| answered(reply, head));
             match answer {
                 Ok(head) => return Ok(Some(format!("https://{node}/raw/rad:{rid}/{head}"))),
                 Err(why) if why == NOT_THERE => absent = true,
@@ -320,7 +340,7 @@ impl Fetch {
         match self.agent.get(url).call() {
             Ok(reply) => Ok(reply.into_reader()),
             Err(ureq::Error::Status(401 | 403 | 404, _)) => Err(NOT_THERE.into()),
-            Err(ureq::Error::Status(code, _)) => Err(format!("the Radicle node answered {code}")),
+            Err(ureq::Error::Status(code, _)) => Err(format!("the update server answered {code}")),
             Err(e) => Err(offline(e)),
         }
     }
@@ -328,7 +348,7 @@ impl Fetch {
     fn open(&self, name: &str) -> Result<Box<dyn Read + Send + Sync>, String> {
         match &self.source {
             Source::Folder(dir) => std::fs::File::open(dir.join(self.place).join(name)).map(|f| Box::new(f) as _).map_err(|e| format!("{name}: {e}")),
-            Source::Radicle { .. } => self.ask(&format!("{}/{}{name}", self.files, self.place)),
+            Source::Forge(_) | Source::Radicle { .. } => self.ask(&format!("{}/{}{name}", self.files, self.place)),
         }
     }
 
@@ -359,7 +379,7 @@ impl Fetch {
             let other = Self { source: self.source.clone(), agent: self.agent.clone(), files: self.files.clone(), place: NIGHTLY };
             let there = match &other.source {
                 Source::Folder(dir) => dir.join(NIGHTLY).join("update.txt").is_file(),
-                Source::Radicle { .. } => true,
+                Source::Forge(_) | Source::Radicle { .. } => true,
             };
             match other.list(key) {
                 Ok(list) if list.serial > stable.serial => return Ok((other, list)),
@@ -395,10 +415,28 @@ impl Read for Pieces<'_> {
     }
 }
 
-/// The commit at the head of the project's main branch.
+/// The commit in a server's answer.
+fn answered(reply: impl Read, head: fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut text = String::new();
+    reply.take(1 << 20).read_to_string(&mut text).map_err(offline)?;
+    head(&text).ok_or_else(|| "the update server's answer could not be read".to_owned())
+}
+
+/// The commit at the head of the project's main branch, from a Radicle node.
 fn head(answer: &str) -> Option<String> {
     let json: serde_json::Value = serde_json::from_str(answer).ok()?;
-    let head = json["payloads"]["xyz.radicle.project"]["meta"]["head"].as_str()?;
+    commit_id(json["payloads"]["xyz.radicle.project"]["meta"]["head"].as_str()?)
+}
+
+/// The name of the latest release, from a Forgejo site's answer about it.
+fn release(answer: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(answer).ok()?;
+    let tag = json["tag_name"].as_str()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || ".-_".contains(c);
+    (tag.starts_with(|c: char| c.is_ascii_alphanumeric()) && tag.chars().all(plain)).then(|| tag.to_owned())
+}
+
+fn commit_id(head: &str) -> Option<String> {
     (head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit())).then(|| head.to_owned())
 }
 
@@ -840,7 +878,14 @@ mod tests {
         for bad in ["project = \"rad:../../x\"", "project = \"https://a.example/z\"", &format!("project = \"{rid}\"\nnode = \"a.example/x\"")] {
             assert!(Source::named(root, bad, "").is_err(), "{bad}");
         }
+        let forge = Source::Forge("a.example/b/c".into());
+        let radicle = Source::Radicle { node: NODE.into(), rid: rid.into() };
+        assert_eq!(Source::all(root, "", "a.example/b/c", rid), Ok(vec![forge, radicle.clone()]));
+        assert_eq!(Source::all(root, "", "", rid), Ok(vec![radicle]));
+        assert_eq!(Source::all(root, "folder = \"up\"", "a.example/b/c", rid), Ok(vec![Source::Folder(root.join("up"))]), "a named one alone");
         let commit = "d3d6687c86508514d4ecc9861c2f8fd6825ef52e";
+        assert_eq!(release(r#"{"id":1,"tag_name":"0.1.20","draft":false}"#).as_deref(), Some("0.1.20"));
+        assert_eq!(release(r#"{"tag_name":"../x"}"#), None);
         assert_eq!(head(&format!(r#"{{"payloads":{{"xyz.radicle.project":{{"meta":{{"head":"{commit}"}}}}}}}}"#)).as_deref(), Some(commit));
         assert_eq!(head(r#"{"payloads":{"xyz.radicle.project":{"meta":{"head":"../x"}}}}"#), None);
     }

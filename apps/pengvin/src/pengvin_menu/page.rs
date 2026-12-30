@@ -419,7 +419,7 @@ pub fn enter_pengvin_page() {
     graphics::reload();
     PENGVIN_PAGE_ACTIVE.store(true, Ordering::SeqCst);
     pengvin_hle::capture_settings_accept(Some(accept::capture_focused_action));
-    pengvin_hle::capture_settings_rename(Some(accept::capture_focused_save));
+    pengvin_hle::capture_settings_rename(Some(accept::capture_focused_x));
     pengvin_hle::capture_settings_delete(Some(accept::capture_focused_save));
     pengvin_hle::capture_settings_back(Some(back_asks_first));
     super::theme::tint_background();

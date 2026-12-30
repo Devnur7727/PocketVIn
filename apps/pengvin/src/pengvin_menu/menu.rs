@@ -1032,6 +1032,8 @@ pub(crate) const PROMPTS_SAVE_ROW: u32 = 1;
 pub(crate) const PROMPTS_SAVE_GAME: u32 = 2;
 /// The Start Playthrough row: Start.
 pub(crate) const PROMPTS_START: u32 = 3;
+/// A row of the Keyboard tab, or a mod's hotkey: Restore Default.
+pub(crate) const PROMPTS_KEY_ROW: u32 = 4;
 
 const PROMPT_DESC_LEN: usize = 0x90;
 /// Input bindings the title's own prompts use: Select (A, Enter) and Restore Default (X). Delete takes Restore All's
@@ -1048,6 +1050,8 @@ const SAVE_PROMPTS: &[(u64, &[u8], u16, u32, u32)] = &[
     (0x5064_0000_4445_4c45, b"Delete", IB_TEMPLATE, 0x45f0, PROMPTS_SAVE_ROW),
     (0x5064_0000_5341_5645, b"Save", IB_SELECT, 0x4610, PROMPTS_SAVE_GAME),
     (0x5064_0000_5354_5254, b"Start", IB_SELECT, 0x4610, PROMPTS_START),
+    #[cfg(feature = "launcher")]
+    (0x5064_0000_5253_5444, b"Reset Key", IB_RESTORE_DEFAULT, 0x4600, PROMPTS_KEY_ROW),
 ];
 
 /// Puts `label` in the descriptor's label slot as an inline string: up to 15 bytes, the last byte 0x80 | length.
@@ -1078,6 +1082,7 @@ fn save_prompt_desc(template: &[u8; PROMPT_DESC_LEN], key: u64, label: &[u8], bi
             b"Delete" => "删除".as_bytes(),
             b"Save" => "保存".as_bytes(),
             b"Start" => "开始".as_bytes(),
+            b"Reset Key" => "恢复默认".as_bytes(),
             _ => label,
         }
     } else {
@@ -1402,6 +1407,14 @@ pub fn push_preset_confirm_modal() {
     }
     PRESET_ALERT_HANDLE.store(handle, Ordering::Release);
     super::log(&format!("[PengVIn] Preset confirmation modal pushed (handle={handle:#x})"));
+}
+
+/// Any alert is up, one of the title's own too: its manager keeps a list of them (the count, then the list's place).
+pub(crate) fn any_alert_open() -> bool {
+    const COUNT: usize = 0x14;
+    let base = GAME_BASE.load(Ordering::Relaxed);
+    let mgr = if base == 0 { 0 } else { read64(base + GLOBAL_ALERT_MGR_RVA).unwrap_or(0) };
+    mgr >= 0x10000 && read32(mgr + COUNT).is_some_and(|count| (1..=64).contains(&count))
 }
 
 /// One of PengVIn's own alerts is up: its buttons take the presses, not the page under it.

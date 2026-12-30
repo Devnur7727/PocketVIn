@@ -109,6 +109,101 @@ impl Past {
     }
 }
 
+/// Asks for a part of a file before it is read, as `posix_fadvise(WILLNEED)` does on Linux: a read nobody waits for brings it
+/// into the system's file cache, and its bytes go nowhere.
+#[cfg(windows)]
+#[derive(Default)]
+pub struct Soon(std::sync::OnceLock<Option<std::fs::File>>);
+
+/// What Windows writes to when a read ends (`OVERLAPPED`).
+#[cfg(windows)]
+#[repr(C)]
+struct Overlapped {
+    status: usize,
+    got: usize,
+    at: [u32; 2],
+    event: usize,
+}
+
+#[cfg(windows)]
+struct Asked {
+    is_taken: std::sync::atomic::AtomicBool,
+    read: std::cell::UnsafeCell<Overlapped>,
+}
+
+// SAFETY: only who takes it writes to it, and only while Windows is done with it.
+#[cfg(windows)]
+unsafe impl Sync for Asked {}
+
+#[cfg(windows)]
+impl Soon {
+    /// Longest part asked for at once.
+    pub const LONGEST: usize = 1 << 20;
+
+    /// Whether it was asked for: not when too many are still under way.
+    pub fn ask(&self, file: &std::fs::File, at: u64, len: usize) -> bool {
+        use std::ffi::c_void;
+        use std::os::windows::io::AsRawHandle;
+        use std::sync::atomic::{AtomicBool, Ordering, fence};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn ReadFile(file: *mut c_void, to: *mut c_void, len: u32, got: *mut u32, read: *mut Overlapped) -> i32;
+            fn VirtualAlloc(at: *mut c_void, len: usize, kind: u32, access: u32) -> *mut c_void;
+        }
+        const OVERLAPPED: u32 = 0x4000_0000;
+        const RESERVE_AND_COMMIT: u32 = 0x3000;
+        const READ_AND_WRITE: u32 = 4;
+        const PENDING: usize = 0x103;
+        const AT_ONCE: usize = 32;
+        // They stay for good: Windows may write to them until the last read has ended.
+        static ASKED: [Asked; AT_ONCE] = [const {
+            Asked {
+                is_taken: AtomicBool::new(false),
+                read: std::cell::UnsafeCell::new(Overlapped { status: 0, got: 0, at: [0; 2], event: 0 }),
+            }
+        }; AT_ONCE];
+        // Where all of them put their bytes, over each other; nobody reads them.
+        static NOWHERE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+        let Some(file) = self.0.get_or_init(|| again(file, OVERLAPPED)) else {
+            return false;
+        };
+        // SAFETY: new memory, kept for good.
+        let nowhere = *NOWHERE
+            .get_or_init(|| unsafe { VirtualAlloc(std::ptr::null_mut(), Self::LONGEST, RESERVE_AND_COMMIT, READ_AND_WRITE) } as usize);
+        if nowhere == 0 {
+            return false;
+        }
+        for asked in &ASKED {
+            if asked.is_taken.swap(true, Ordering::Acquire) {
+                continue;
+            }
+            let read = asked.read.get();
+            // SAFETY: taken above, so no other thread writes to it; Windows writes the status last.
+            let is_free = unsafe { (&raw const (*read).status).read_volatile() } != PENDING;
+            if is_free {
+                fence(Ordering::Acquire);
+                // SAFETY: Windows is done with it; it and the bytes stay for good.
+                unsafe {
+                    read.write(Overlapped { status: 0, got: 0, at: [at as u32, (at >> 32) as u32], event: 0 });
+                    ReadFile(
+                        file.as_raw_handle(),
+                        nowhere as *mut c_void,
+                        len.min(Self::LONGEST) as u32,
+                        std::ptr::null_mut(),
+                        read,
+                    );
+                }
+            }
+            asked.is_taken.store(false, Ordering::Release);
+            if is_free {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 #[cfg(windows)]
 const NO_BUFFERING: u32 = 0x2000_0000;
 

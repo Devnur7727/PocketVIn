@@ -38,6 +38,9 @@ pub mod hdr_calibration;
 pub mod job_workers;
 pub mod leg_ik_bound;
 pub mod light_cache;
+#[cfg(windows)]
+pub mod empty_reads;
+pub mod light_probes;
 pub mod loading;
 pub mod main_heap;
 pub mod map_marker;

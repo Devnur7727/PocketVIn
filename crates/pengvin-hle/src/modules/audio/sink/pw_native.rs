@@ -1129,6 +1129,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "speaks to PipeWire")]
     fn populated_hub_error_and_drop_paths_never_self_deadlock() {
         use std::sync::Barrier;
 

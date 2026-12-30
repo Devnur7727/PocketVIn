@@ -1618,6 +1618,7 @@ impl VkContext {
         if avail_dev_exts.contains_key("VK_EXT_memory_priority") && q_mem_priority.memory_priority != 0 {
             enabled_dev_exts.push(c"VK_EXT_memory_priority".as_ptr());
             exts.memory_priority = true;
+            crate::footprint::driver_ranks();
             chain_en!(q_mem_priority);
         }
         // For the frame generators we host (`pengvin_win32::float_sums`).

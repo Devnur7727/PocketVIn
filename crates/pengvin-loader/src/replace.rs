@@ -566,6 +566,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "reads /proc")]
     fn a_replaced_function_is_never_run_and_every_call_returns_ours() {
         let at = title();
         assert_eq!((run(at + CALLER, 6, 7), run(at + CALLEE, 6, 7)), (1, 1));
@@ -585,6 +586,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "reads /proc")]
     fn a_group_with_one_mismatch_anywhere_writes_nothing() {
         let (a, b, c) = (title(), title(), title());
         let entry = |name, at| Entry {

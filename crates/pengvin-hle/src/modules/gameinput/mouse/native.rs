@@ -117,7 +117,7 @@ fn acquire(state: &mut Capture, held: u8) {
 
 fn release(state: &mut Capture, reason: &'static str) {
     if state.wheel_free || state.menu_free {
-        window::set_pointer_confined(false);
+        over_menu_pointer(false);
     }
     crate::menu_pointer::gone();
     if state.captured {
@@ -533,6 +533,14 @@ fn over_menu() -> bool {
         && crate::menu_pointer::takes(route.map)
 }
 
+/// Shows the pointer in the window; on Windows it may leave it when "Keep Mouse in Window" is off.
+fn over_menu_pointer(over: bool) -> bool {
+    #[cfg(windows)]
+    return window::set_pointer_over_menu(over);
+    #[cfg(not(windows))]
+    window::set_pointer_confined(over)
+}
+
 /// Shows the pointer over the title's menus and its map, and hides it when play goes on or a pad takes
 /// over (a move of the mouse brings it back).
 fn menu_arrow(state: &mut Capture, on: bool) {
@@ -541,14 +549,14 @@ fn menu_arrow(state: &mut Capture, on: bool) {
         return;
     }
     if free {
-        state.menu_free = window::set_pointer_confined(true);
+        state.menu_free = over_menu_pointer(true);
         if state.menu_free {
             state.motion = Motion::default();
             tracing::info!("mouse: the pointer shows over the menu");
         }
     } else {
         state.menu_free = false;
-        window::set_pointer_confined(false);
+        over_menu_pointer(false);
         window::set_pointer_locked(true);
         crate::menu_pointer::gone();
     }

@@ -403,6 +403,18 @@ impl Context {
         (self.get(word) >> shift) & ((1 << bits) - 1)
     }
 
+    /// Gives the used-up input `current` back to the title, which may fill it again the moment its valid bit is clear: the read
+    /// position and the current input move on first, so that one that waits is played before the one filled after it.
+    /// By way of Sauce (94c7a21, larpcity #1683), GPL-3.0-or-later.
+    fn hand_back(self, current: u32) {
+        let other = 1 - current;
+        self.set_field(2, 0, 26, 0);
+        if self.field(0, 20 + other, 1) != 0 {
+            self.set_field(4, 31, 1, other);
+        }
+        self.set_field(0, 20 + current, 1, 0);
+    }
+
     fn set_field(self, word: usize, shift: u32, bits: u32, value: u32) {
         let mask = ((1u32 << bits) - 1) << shift;
         self.set(word, (self.get(word) & !mask) | ((value << shift) & mask));
@@ -672,7 +684,7 @@ fn decode(context: Context, voice: &mut Voice, frame_buf: &mut Vec<u8>) -> bool 
     };
     let heap = heap_read();
     let Some(data) = heap_slice(&heap, address & !0x7ff, packets as usize * xma::PACKET_BYTES) else {
-        context.set_field(0, 20 + current, 1, 0);
+        context.hand_back(current);
         return true;
     };
     let mut at = context.field(2, 0, 26) as usize;
@@ -680,7 +692,7 @@ fn decode(context: Context, voice: &mut Voice, frame_buf: &mut Vec<u8>) -> bool 
         at = 32 + xma::packet(data, 0).map_or(0, |p| p.first_frame_bit as usize);
     }
     let Some(frame) = xma::read_frame_into(data, at, frame_buf) else {
-        context.set_field(0, 20 + current, 1, 0);
+        context.hand_back(current);
         return true;
     };
     drop(heap);
@@ -721,9 +733,10 @@ fn decode(context: Context, voice: &mut Voice, frame_buf: &mut Vec<u8>) -> bool 
         voice.skip = context.field(1, 17, 3) as usize * xma::SUBFRAME_SAMPLES;
     }
     if next == 0 {
-        context.set_field(0, 20 + current, 1, 0);
+        context.hand_back(current);
+    } else {
+        context.set_field(2, 0, 26, next as u32);
     }
-    context.set_field(2, 0, 26, next as u32);
     true
 }
 

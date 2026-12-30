@@ -210,11 +210,14 @@ export global App {
     callback open-nvidia-license();
     callback accept-preview();
     callback switch-driver(bool);
-    in property <string> fluxer-url: "https://fluxer.gg/eP3RLDyP";
+    in property <string> fluxer-url: "https://fluxer.gg/ZAzdg4Gb";
     in-out property <bool> fluxer-open;
     callback open-checks();
     callback open-setup();
     callback open-fluxer();
+    // Says once that WingVIn has a Fluxer server, until it is answered.
+    in property <bool> fluxer-invite;
+    callback dismiss-fluxer-invite();
     callback dismiss-card-warning();
     callback hide-card-warning();
     // The last run: when it started, how it ended with the value of that message's placeholder, and the profile it
@@ -290,7 +293,7 @@ export global App {
     in property <bool> has-install;
     // Windows: nothing that only Linux has is offered.
     in property <bool> windows: false;
-    // PengVIn's own community, problem reports and experiments: they go to its team, which cannot help with this build.
+    // PengVIn's own invitation, problem reports and experiments: they go to its team, which cannot help with this build.
     out property <bool> pengvins-own: false;
     in property <bool> by-nix;
     in property <bool> stopping;
@@ -1484,7 +1487,7 @@ component ChecksStatusButton inherits Pressable {
     Tooltip { text: @markdown("\{Locale.fill(Locale.t("Requirements · {status}"), "status", Locale.t(App.headline))}"); }
 }
 
-// Bottom-left Home pill for the PengVIn Fluxer community.
+// Bottom-left Home pill for our Fluxer server.
 component FluxerButton inherits Pressable {
     width: self.preferred-width;
     height: 40px;
@@ -1516,7 +1519,7 @@ component FluxerButton inherits Pressable {
             VerticalLayout { alignment: center; Glyph { name: "arrow-up-right"; colour: root.hovered ? Ink.text : Ink.muted; width: 14px; height: 14px; } }
         }
     }
-    Tooltip { text: @markdown("\{Locale.t("Join the PengVIn Fluxer community")}"); }
+    Tooltip { text: @markdown("\{Locale.t("Join the WingVIn Fluxer community")}"); }
 }
 
 // A part of Home in the opening: it fades up from a little below its place as t goes from 0 to 1.
@@ -1925,7 +1928,7 @@ component HomePage inherits Rectangle {
                 if App.headline != "" && App.activity != Activity.playing: ChecksStatusButton {}
                 // After a run that ended badly: everything to send, in one file.
                 if App.has-last && App.last-bad && App.activity != Activity.playing: Action { label: Locale.t("Save report"); icon: "download"; kind: ActionKind.secondary; enabled: !App.report-saving; activate => { App.save-report(); } }
-                if App.pengvins-own: FluxerButton {}
+                FluxerButton {}
             }
             folders := FoldersButton {
                 x: parent.width - self.width - Ink.page-padding;
@@ -3368,6 +3371,8 @@ component PageIn inherits Rectangle {
 // A bar along the bottom of the window: what is waiting, and what to do about it. Its tone marks the icon.
 component Banner inherits Rectangle {
     in property <string> icon;
+    // Drawn in place of the icon when there is one.
+    in property <image> logo;
     in property <color> tone: Ink.muted;
     in property <string> title;
     in property <string> detail;
@@ -3382,7 +3387,10 @@ component Banner inherits Rectangle {
     HorizontalLayout {
         // The same margin on both sides: the last button's edge lines up with the icon's.
         padding-left: Ink.page-padding - Ink.space-2; padding-right: Ink.page-padding - Ink.space-2; padding-top: Ink.space-2 + 2px; padding-bottom: Ink.space-2 + 2px; spacing: Ink.space-3;
-        VerticalLayout { alignment: center; Glyph { name: root.icon; colour: root.tone; width: 24px; height: 24px; } }
+        VerticalLayout { alignment: center;
+            if root.logo.width == 0: Glyph { name: root.icon; colour: root.tone; width: 24px; height: 24px; }
+            if root.logo.width > 0: Image { source: root.logo; image-fit: contain; width: 24px; height: 24px; accessible-role: AccessibleRole.none; }
+        }
         VerticalLayout {
             alignment: center; spacing: 2px; horizontal-stretch: 1;
             if root.title != "": Text { text: root.title; color: Ink.text; font-size: Ink.label-size; font-weight: Ink.semibold; wrap: word-wrap; }
@@ -5493,6 +5501,14 @@ export component AppWindow inherits FramedWindow {
             detail: App.priority-asking ? Locale.t("Waiting for your password…") : Locale.t("Turning it on asks for your password once.");
             VerticalLayout { alignment: center; Action { label: Locale.t("Not now"); kind: ActionKind.quiet; enabled: !App.priority-asking; activate => { App.dismiss-priority(); } } }
             VerticalLayout { alignment: center; Action { label: Locale.t("Turn on"); kind: ActionKind.primary; enabled: !App.priority-asking; activate => { App.change-priority(true); } } }
+        }
+        // Every other notice comes first.
+        if App.fluxer-invite && App.page == Page.home && App.activity != Activity.playing && App.card-warning == "" && App.update-offer == ""
+            && !App.restart-offered && App.success == "" && App.confirm == "" && App.message == "": Banner {
+            logo: @image-url("../assets/fluxer-logo.svg"); title: Locale.t("WingVIn now has a Fluxer server"); detail: Locale.t("Get help, news and mods.");
+            opacity: root.shell;
+            VerticalLayout { alignment: center; Action { label: Locale.t("Not now"); kind: ActionKind.quiet; activate => { App.dismiss-fluxer-invite(); } } }
+            VerticalLayout { alignment: center; Action { label: Locale.t("Join"); kind: ActionKind.primary; activate => { App.dismiss-fluxer-invite(); App.open-fluxer(); } } }
         }
         if App.success != "": Banner {
             icon: "check"; tone: Ink.ok; detail: Locale.t(App.success);

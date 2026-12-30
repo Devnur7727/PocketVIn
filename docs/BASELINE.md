@@ -14,10 +14,11 @@
 | `origin` | `https://github.com/Devnur7727/PocketVIn.git` |
 | `upstream` | `https://seed.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho.git` |
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
+| Upstream sync | **WingVIn `v0.1.21`** (`602a0a24fba9b6c0b42326d4a5790169b5b941bc`, applied via `git apply --3way` excluding `README.md`, auto-updater endpoints cleared) |
 | Active branch | `handheld/core-engine` |
-| `HEAD` (prior to this batch) | `2ef332a` |
-| `origin/handheld/core-engine` (prior to this batch) | `2ef332a` |
-| Commits ahead of `main` | **34** (at `2ef332a`) |
+| `HEAD` (prior to WingVIn 0.1.21 sync) | `794fe83` |
+| `origin/handheld/core-engine` (prior to WingVIn 0.1.21 sync) | `794fe83` |
+| Commits ahead of `main` | **36** (at `794fe83`) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
@@ -60,6 +61,8 @@
 | 32 | `b7b9ed9` | docs | Synced `BASELINE.md`, `ROADMAP_STATUS.md`, milestone audits, `DIAGNOSTICS.md`, and `RDNA3_AND_DRIVER_AUDIT.md` default-flag table |
 | 33 | `9ad4573` | feat | Added lock-free opt-in `ExtraDiagStats` (`pager_copy_fenced_mib_5s`, `pager_places_5s`, `pager_unbinds_5s`, `readback_linear_mib_5s`, `residency_settle_{calls,ms}_5s`) |
 | 34 | `2ef332a` | docs | Synced baseline to `b7b9ed9` and documented `ExtraDiagStats` telemetry fields |
+| 35 | `30c7ac5` | feat | Added explicit user-selectable `Preset::HandheldLow` (`graphics.preset = "handheld_low"`) |
+| 36 | `794fe83` | fix | Added missing handheld RDNA IDs (`0x163F`, `0x1435`, `0x15C8`, `0x1901`), guarded `ProfileMode::Off`, expanded CI tests |
 
 ---
 

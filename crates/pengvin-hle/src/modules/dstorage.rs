@@ -451,6 +451,8 @@ struct Files {
     many: pengvin_linux::file_at::Together,
     #[cfg(windows)]
     past: pengvin_linux::file_at::Past,
+    #[cfg(windows)]
+    soon: Arc<pengvin_linux::file_at::Soon>,
 }
 
 impl Files {
@@ -461,6 +463,8 @@ impl Files {
             many: Default::default(),
             #[cfg(windows)]
             past: Default::default(),
+            #[cfg(windows)]
+            soon: Default::default(),
         }
     }
 
@@ -478,7 +482,10 @@ impl Files {
             {
                 return Ok(got);
             }
-            self.many.of(&self.first).seek_read(out, offset)
+            let began = Instant::now();
+            let got = self.many.of(&self.first).seek_read(out, offset);
+            tell::read(began, out.len());
+            got
         }
     }
 
@@ -653,6 +660,8 @@ unsafe impl Send for Lane {}
 
 struct ReadAhead {
     file: Arc<std::fs::File>,
+    #[cfg(windows)]
+    soon: Arc<pengvin_linux::file_at::Soon>,
     offset: i64,
     len: i64,
 }
@@ -674,6 +683,8 @@ impl ReadAhead {
         let files = &unsafe { &*file.file }.state.files;
         Some(Self {
             file: Arc::clone(&files.first),
+            #[cfg(windows)]
+            soon: Arc::clone(&files.soon),
             offset,
             len,
         })
@@ -689,8 +700,14 @@ impl ReadAhead {
                 libc::POSIX_FADV_WILLNEED,
             );
         }
-        #[cfg(not(unix))]
-        let _ = self;
+        // While RAM is short, reads go past the file cache (`Files::read_at`): nothing to bring into it.
+        #[cfg(windows)]
+        if tell::is_ahead_on() && blocks::room_for_file_cache() {
+            let began = Instant::now();
+            if self.soon.ask(&self.file, self.offset as u64, self.len as usize) {
+                tell::asked(began);
+            }
+        }
     }
 }
 
@@ -864,6 +881,33 @@ mod tell {
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
     static NEXT: AtomicU64 = AtomicU64::new(5);
     static DONE: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    /// Reads of files through the cache, their KiB and time, those of 64 KiB and up that took over 150 us, parts asked for early and the time that took.
+    static READ: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+    /// Test: PENGVIN_TEST_NO_AHEAD=1 asks for nothing early.
+    #[cfg(windows)]
+    pub(super) fn is_ahead_on() -> bool {
+        static OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("PENGVIN_TEST_NO_AHEAD").is_some());
+        !*OFF
+    }
+
+    #[cfg(windows)]
+    pub(super) fn read(began: Instant, len: usize) {
+        if *ON {
+            let us = began.elapsed().as_micros() as u64;
+            for (i, n) in [1, len as u64 >> 10, us, u64::from(len >= super::PAGE && us > 150)].into_iter().enumerate() {
+                READ[i].fetch_add(n, Relaxed);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn asked(began: Instant) {
+        if *ON {
+            READ[4].fetch_add(1, Relaxed);
+            READ[5].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        }
+    }
 
     pub(super) fn done(asked: Instant, began: Instant, parked: bool) {
         if !*ON {
@@ -880,6 +924,7 @@ mod tell {
         if now >= next && NEXT.compare_exchange(next, now + 5, Relaxed, Relaxed).is_ok() {
             let [n, waited, ran, parked, most_waited, most_ran] = std::array::from_fn(|i| DONE[i].swap(0, Relaxed));
             tracing::info!(requests = n, parked, waited_us = waited / n.max(1), ran_us = ran / n.max(1), most_waited, most_ran,
+                files = ?READ.each_ref().map(|n| n.swap(0, Relaxed)),
                 keeps = ?super::blocks::TOLD.each_ref().map(|n| n.swap(0, Relaxed)),
                 frame = ?pengvin_gpu::pacing::simulation_frame(), "dstorage: requests of the last seconds");
         }
@@ -2581,7 +2626,7 @@ mod tests {
     }
 
     fn open(path: &std::path::Path) -> *mut c_void {
-        let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+        let wide: Vec<u16> = pengvin_win32::fs::host_to_win_path(path).encode_utf16().chain([0]).collect();
         let open: extern "win64" fn(*mut c_void, *const u16, *const Guid, Out) -> HRESULT =
             call(factory(), 0x20);
         let mut file = std::ptr::null_mut();

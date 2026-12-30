@@ -34,11 +34,12 @@ pub enum Order {
     Instructions = 2,
     Watches = 3,
     ModGuard = 4,
-    Title = 5,
-    Crash = 6,
+    EmptyReads = 5,
+    Title = 6,
+    Crash = 7,
 }
 
-const PLACES: usize = 7;
+const PLACES: usize = 8;
 
 /// Runs inside a Windows Vectored Exception Handler: must be lock-free and allocation-free.
 pub type Consumer =

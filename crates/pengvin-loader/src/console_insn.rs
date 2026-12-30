@@ -1151,6 +1151,7 @@ mod tests {
         assert!(jump(0x1000, 0x9000_0000_0000).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn router_consumer_emulates_console_instructions_and_refuses_ud2_and_bad_clzero() {
         fault::install().unwrap();

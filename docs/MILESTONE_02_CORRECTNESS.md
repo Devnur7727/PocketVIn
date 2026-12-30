@@ -1,6 +1,6 @@
 # Milestone 2 — Correctness & Architectural Stabilization Report
 
-> Branch: `handheld/core-engine` (pushed through `b7b9ed9`, CI [`52701202972`](https://github.com/Devnur7727/PocketVIn/actions/runs/52701202972) double green including `allocated_bytes` and concurrent stress test).
+> Branch: `handheld/core-engine` (synced through WingVIn `v0.1.21` `602a0a2` on top of `794fe83`; last double-green CI [`52701202972`](https://github.com/Devnur7727/PocketVIn/actions/runs/52701202972) at `b7b9ed9` covered `allocated_bytes` and the concurrent stress test).
 
 ## Correctness Issue Register
 

@@ -1,7 +1,7 @@
 #[cfg(windows)]
 mod adapters_windows;
 #[cfg(windows)]
-pub use adapters_windows::{SharedMemory, card_memory, driver_release, shared_memory};
+pub use adapters_windows::{SharedMemory, card_memory, driver_release, moved_out, shared_memory};
 #[cfg(windows)]
 pub mod link_windows;
 pub mod nvidia;
@@ -199,4 +199,32 @@ pub fn pcie_ends(device: &Path) -> Vec<(PathBuf, u32, u32)> {
 /// leaves as soon as any instance of the program goes.
 pub fn keeps_instances() -> bool {
     std::env::var_os("PENGVIN_PROFILED").is_some_and(|half| half == "game")
+}
+
+/// How much of a card of `total` bytes counts as used. `held` is what lies on it, `used` what Windows counts for this process, also after
+/// moving it out, `budget` what Windows allows us. Far from the budget the card itself counts: what other programs only reserve is
+/// ours to use. Near it only what Windows leaves us, as at the budget it moves blocks out and every picture waits.
+#[cfg(any(windows, test))]
+pub fn wanted_on_card(held: u64, used: u64, budget: u64, total: u64) -> u64 {
+    // A little more than the free memory at which streamed geometry gives way, a 32nd of the card and one step.
+    let near = total / 32 + (96 << 20);
+    let (left, free) = (budget.saturating_sub(used), total.saturating_sub(held));
+    if left >= 2 * near || left >= free {
+        return held;
+    }
+    let over = left.saturating_sub(near);
+    total - (left + ((free - left) as u128 * over as u128 / near as u128) as u64)
+}
+
+#[cfg(test)]
+#[test]
+fn a_card_windows_empties_still_counts_as_full() {
+    let mb = |n: u64| n << 20;
+    let free = |held, used, budget, total| (mb(total) - wanted_on_card(mb(held), mb(used), mb(budget), mb(total))) >> 20;
+    // An RX 7800 XT with much room, then 472 MB from the budget while the card itself has 1088 free, then between the two.
+    assert_eq!(free(12000, 11300, 14772, 16176), 4176);
+    assert_eq!(free(15088, 14300, 14772, 16176), 472);
+    assert!((800..1400).contains(&free(14700, 13900, 14772, 16176)));
+    // An RX 6700 of 10 GB, 1.1 GB over the budget while the card itself never fills.
+    assert_eq!(free(9761, 9785, 8630, 10224), 0);
 }

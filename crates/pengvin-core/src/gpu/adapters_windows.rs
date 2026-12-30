@@ -160,6 +160,50 @@ fn memory(vendor: u32, device: u32, segment: u32) -> Option<SharedMemory> {
     (status >= 0).then_some(SharedMemory { total, budget: room.budget, used: room.used })
 }
 
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn D3DKMTQueryStatistics(query: *mut Statistics) -> i32;
+}
+
+/// `D3DKMT_QUERYSTATISTICS`: the question of its kind 9 (one process, one of the card's two memories) and the answer.
+#[repr(C)]
+struct Statistics {
+    kind: u32,
+    luid: [u32; 2],
+    process: *mut c_void,
+    budget: u64,
+    wished: u64,
+    used: u64,
+    moved: [u64; 5],
+    other: [u64; 89],
+    segment: u64,
+}
+
+const _: () = assert!(size_of::<Statistics>() == 808);
+
+/// How much of this process's card memory Windows itself has moved to the PC's memory, by priority from the lowest up. A block that comes back
+/// costs a rebuild of all page tables, 1.3 to 2.9 s of standstill (measured by KittenSX, `host_card.rs`).
+pub fn moved_out(vendor: u32, device: u32) -> Option<[u64; 5]> {
+    static LUID: std::sync::OnceLock<Option<[u32; 2]>> = std::sync::OnceLock::new();
+    let luid = (*LUID.get_or_init(|| luid_of(vendor, device)))?;
+    // SAFETY: plain data; zero is a value of each field.
+    let mut asked: Statistics = unsafe { std::mem::zeroed() };
+    (asked.kind, asked.luid, asked.process) = (9, luid, -1isize as *mut c_void);
+    // SAFETY: a live question about this process, answered in place.
+    (unsafe { D3DKMTQueryStatistics(&mut asked) } >= 0).then_some(asked.moved)
+}
+
+fn luid_of(vendor: u32, device: u32) -> Option<[u32; 2]> {
+    let (adapter, _) = adapter3(vendor, device)?;
+    let adapter = adapter as *mut c_void;
+    // SAFETY: a live `IDXGIAdapter3`, never released; slot 10 is `GetDesc1`.
+    unsafe {
+        let describe: unsafe extern "system" fn(*mut c_void, *mut Desc) -> i32 = method(adapter, 10);
+        let mut desc: Desc = std::mem::zeroed();
+        (describe(adapter, &mut desc) >= 0).then_some(desc.luid)
+    }
+}
+
 /// The release of the first card's Windows driver, as four numbers of 16 bits.
 pub fn driver_release() -> Option<u64> {
     let mut factory = std::ptr::null_mut();

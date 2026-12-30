@@ -94,7 +94,8 @@ const fn starts(text: &str, with: &str) -> bool {
 /// Where a setting is offered on this system: a row that would do nothing here is offered nowhere.
 const fn shown(key: &str, ui: Ui) -> Ui {
     if !cfg!(windows) {
-        return ui;
+        const OURS: &str = "input.mouse_in_window";
+        return if OURS.len() == key.len() && starts(key, OURS) { Hidden } else { ui };
     }
     let mut i = 0;
     while i < LINUX.len() {
@@ -303,6 +304,7 @@ rows! {
             "input.mouse_sensitivity" Both Live,
             "input.mouse_aim_sensitivity" Both Live,
             "input.mouse_invert_y" Both Live,
+            "input.mouse_in_window" Both Live,
             "input.mouse_tune" Launcher NextLaunch,
             "input.mouse_capture" Hidden NextLaunch,
         ],

@@ -826,6 +826,7 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
     unsafe {
         pengvin_game::archives::install(base, size, pengvin_hle::modules::dstorage::ARCHIVES);
         pengvin_game::job_workers::install(base, size);
+        pengvin_game::light_probes::install(base, size);
         pengvin_game::async_job_pool::install(base, size);
         pengvin_game::event_pool::install(base, size);
         pengvin_game::title_guards::install(base, size);
@@ -835,6 +836,8 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
         pengvin_game::tree_handoff::install(base, size);
         pengvin_game::title_fixes::install(base, size);
         pengvin_game::script_guard::install(base, size);
+        #[cfg(windows)]
+        pengvin_game::empty_reads::install(base, size);
         pengvin_game::map_marker::install(base, size);
         pengvin_game::vehicle_lod_distances::install(base, size);
         if display.planar_car_mirrors() {
@@ -1299,7 +1302,11 @@ fn bind(exe: &Path, bytes: Vec<u8>, mode: Mode) -> Result<pengvin_loader::Native
     };
     let resolver = HleResolver::new(HostPolicy::none());
     fn wanted(dll: &str) -> bool {
-        HostPolicy::default().allows(dll) || !pengvin_hle::registry().iter().any(|m| m.serves(dll))
+        !windows_own(dll) && (HostPolicy::default().allows(dll) || !pengvin_hle::registry().iter().any(|m| m.serves(dll)))
+    }
+    let left_out = foreign_files(exe.parent().unwrap_or(Path::new(".")));
+    if !left_out.is_empty() {
+        println!("not the game's   {} in its folder: Windows' own names, left there by something else, not loaded", left_out.join(", "));
     }
     // SAFETY: nothing else maps at the images' ranges; they stay mapped for the process.
     let title = unsafe { pengvin_loader::map_native_title(exe, &bytes, &wanted)? };
@@ -1532,13 +1539,56 @@ impl pengvin_game::hooks::Image for Mapped {
     }
 }
 
-fn package_dll(dll: &str) -> bool {
+/// A DLL of Windows' own, which the title's package never brings. A file of that name beside the title (a mod loader's
+/// `winhttp.dll`) was loaded in its place, and the start ended there.
+fn windows_own(dll: &str) -> bool {
     let lower = dll.to_ascii_lowercase();
     let runtime = lower.starts_with("vcruntime140") || lower.starts_with("msvcp140");
-    let system = lower == "combase.dll"
-        || pengvin_win32::claims(dll)
-        || (pengvin_hle::HostPolicy::default().allows(dll) && !runtime);
-    !system && !pengvin_hle::registry().iter().any(|m| m.serves(dll))
+    lower == "combase.dll" || pengvin_win32::claims(dll) || (pengvin_hle::HostPolicy::default().allows(dll) && !runtime)
+}
+
+/// The files in the title's folder that carry the name of a DLL of Windows'.
+fn foreign_files(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut names: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.to_ascii_lowercase().ends_with(".dll") && windows_own(name))
+        .collect();
+    names.sort();
+    names
+}
+
+fn package_dll(dll: &str) -> bool {
+    !windows_own(dll) && !pengvin_hle::registry().iter().any(|m| m.serves(dll))
+}
+
+#[cfg(test)]
+mod foreign_dll_tests {
+    #[test]
+    fn a_file_with_a_name_of_windows_is_not_the_titles() {
+        let package = [
+            "Bink2Scarlett.dll", "XCurl.dll", "XboxBvhBuilder.dll", "amd_fidelityfx_loader_xbox.dll",
+            "amd_fidelityfx_upscaler_xbox.dll", "concrt140.dll", "libHttpClient.GDK.dll", "msvcp140.dll", "msvcp140_1.dll",
+            "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll", "vccorlib140.dll", "vcomp140.dll",
+            "vcruntime140.dll", "vcruntime140_1.dll",
+        ];
+        let foreign = ["winhttp.dll", "WINHTTP.dll", "dbghelp.dll", "xinput1_4.dll", "user32.dll"];
+        for name in package {
+            assert!(!super::windows_own(name), "{name} comes with the title");
+        }
+        for name in foreign {
+            assert!(super::windows_own(name), "{name} is Windows'");
+        }
+        let dir = std::env::temp_dir().join(format!("wingvin-foreign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["winhttp.dll", "XCurl.dll", "winhttp.txt"] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let found = super::foreign_files(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, ["winhttp.dll"]);
+    }
 }
 
 fn absent_title_dlls(imported: &[&str], mapped: &[&str], missing: &[&str]) -> Vec<String> {
