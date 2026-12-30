@@ -1,0 +1,39 @@
+# PocketVIn Configuration & Environment Variable Reference (Milestone 16)
+
+> Source-verified directly from `crates/pengvin-apu/src/{lib,profile,cpu}.rs`.
+> **Safe-default policy:** Under default `POCKETVIN_PROFILE=auto`, **all** experimental tuning switches remain **OFF** (exact upstream WingVIn v0.1.19 behavior). No option lowers graphics quality.
+
+## 1. Profile & Diagnostics
+| Variable | Default | Valid Values | Category | Effect & Risk |
+| --- | --- | --- | --- | --- |
+| `POCKETVIN_PROFILE` | `auto` | `auto`, `deck` (`rdna2`), `z1e` (`ally`/`rdna3`), `off` (`0`/`false`/`desktop`) | Stable selector | `auto` keeps experimental tweaks OFF. `deck`/`z1e` enable the **bundle-safe** subset below (excludes high-risk switches). `off` disables APU classification on non-tight RAM (`> 20 GiB`). |
+| `POCKETVIN_DIAGNOSTICS` | `false` | `1/true/on/yes` vs `0/false/off/no` | Diagnostic | Opt-in 5 s aggregated `feed` + coordinator summary log (`docs/architecture/DIAGNOSTICS.md`). Zero policy changes; locks a `Mutex` per feed flush when ON (overhead unmeasured). |
+
+## 2. Bundle-Safe Opt-In Flags (`OFF` under `auto`; `ON` under `deck`/`z1e`; individually overridable)
+| Variable | Target File | Effect | Risk |
+| --- | --- | --- | --- |
+| `POCKETVIN_APU_UNIFIED_POOLS` | `vk/host.rs` | Uses `PoolPolicy::APU_UNIFIED` (`16 MiB` blocks) instead of `UNIFIED` | Unmeasured allocation/refill trade-off |
+| `POCKETVIN_SMALL_BLOCK_RESERVE` | `pager_vram.rs` | Keeps 8 spare 2 MiB blocks instead of 32 | May increase slab refill pressure |
+| `POCKETVIN_SLIM_RESERVE` | `residency.rs` | `total/12` (min `512 MiB`) reserve on `< 15 GiB` | Originally `Nvk` workaround; unmeasured on RADV |
+| `POCKETVIN_START_HEAPS_ON_DEMAND` | `start_heaps.rs` | 2 MiB demand-commit for 3 start heaps | May cause first-touch faults / spikes |
+| `POCKETVIN_DSTORAGE_TUNING` | `dstorage/blocks.rs` | RAM-scaled `dstorage` reserve/floor + `keeps=4` | May increase re-reads / decompression |
+| `POCKETVIN_TOPOLOGY_SHARE_CACHE` | `topology.rs` | Single-L3 `share_one_cache` on `< 12T` / Linux | Verify actual cache topology on non-Deck/Z1E CPUs |
+| `POCKETVIN_WORK_POOL_TUNING` | `work_pool.rs` | Caps `work_pool` workers (`1` on 4C, `2` on 8C) | May starve feed/scan bursts |
+| `POCKETVIN_SPIN_TUNING` | `spin_fixes.rs` | Lowers `CRITICAL_SPIN_CAP` `1024 → 96` | May increase wake-up latency jitter |
+| `POCKETVIN_CRITICAL_SPIN_CAP` | `spin_fixes.rs` | Explicit numeric override for spin cap | Same as above |
+| `POCKETVIN_SENDER_TUNING` | `queue/sender.rs` | Shortens `pengvin-send` linger ticks | Changes submit batching / latency |
+| `POCKETVIN_PACING_TUNING` | `pacing.rs` | Lowers busy-spin tail `150 µs → 35 µs` | Frame-pacing vs TDP trade-off |
+| `POCKETVIN_SPIN_TAIL_NS` | `pacing.rs` | Explicit nanosecond override for spin tail | Same as above |
+| `POCKETVIN_COMPILER_PERMIT_CAP` | `compiler.rs` | Caps `heavy_permits()` to `1` during gameplay | May delay shader compilation |
+
+## 3. Always-Opt-In Flags (`OFF` even under `deck`/`z1e` bundles)
+| Variable | Default | Target File | Effect & Risk |
+| --- | --- | --- | --- |
+| `POCKETVIN_UMA_COORDINATOR` | `false` | `residency.rs`, `um.rs`, `dstorage/{blocks,rs}` | Activates coordinator `High`-pressure `trim_heap()` + `decoded_limit() = 0` + immediate idle-worker `trim_decoded()` (M2 `DECODED_CHUNKS` fix). Unmeasured on hardware. |
+| `POCKETVIN_HOST_CACHED_SPILL` | `false` | `vk/host.rs:123` | Prefers `HOST_CACHED` over write-combined spill memory. Unmeasured CPU/GPU coherence trade-off. |
+| `POCKETVIN_NO_SHADOW` | `false` | `vk/provider.rs:522` | **High risk:** forces Mesa `NO_SHADOW_BIT` (`alias->no_smem` = *"shadow reads zero"*). Does **NOT** disable Rust `feed/` shadows. |
+| `POCKETVIN_DISABLE_ARENA_COPIES` | `false` | `um/arena.rs:78` | Skips 100 MiB NT streaming-store copies (`written()` returns `false` → falls back to `feed`). Source-proven safe fallback; unmeasured perf. |
+| `POCKETVIN_PRESENT_BESIDE` | unset (uses `PRESENT_BESIDE` switch) | `queue/sender.rs:106` | Forces `PRESENT_BESIDE` `1` or `0` on AMD/RADV. Unmeasured on Deck/Ally. |
+
+## 4. Rollback
+Unset all `POCKETVIN_*` environment variables (or set `POCKETVIN_PROFILE=auto` with no per-feature flags) to return immediately to exact baseline WingVIn v0.1.19 behavior.

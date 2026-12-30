@@ -33,6 +33,12 @@ Emitted from `crates/pengvin-vk/src/vk/feed.rs` (`diag_record()`).
 | `copies_sent` | count | interval | delta of `pages.counts.copies` | Not total Vulkan queue submissions across the engine. |
 | `changed_shadow_entries` | entries | interval | sum of `batch.shadows.len()` | Not total bytes of shadow buffers; counts batch entries only. |
 | `zero_shadow_entries` | entries | interval | sum of `batch.zero_shadows.len()` | Not driver-side `no_shadow` / `no_smem` skips inside Mesa RADV. |
+| `direct_batches_5s` | batches | interval | `Upload::Ring` reservations in `feed.rs` | Not zero-copy (`parallel.rs` still copies into the mapped ring, and `vkCmdCopyBuffer` still runs). |
+| `host_batches_5s` | batches | interval | `Upload::Host` fallbacks in `feed.rs` | Does not distinguish ring-full vs non-`HOST_CACHED` staging memory. |
+| `wait_results_5s` | count | interval | `WAIT_RESULTS` atomic incremented on `SendResult::Wait` (survives early return) | Does not measure wait duration in ms. |
+| `ring_hwm_mib` | MiB (`>> 20`) | gauge (monotonic) | `RingStats::high_water` | Peak concurrent in-use bytes across the process lifetime (never reset). |
+| `ring_in_use_mib` | MiB (`>> 20`) | gauge | `RingStats::in_use` | Snapshot at emit time, not average occupancy. |
+| `ring_wraps_total` | count | cumulative | `RingStats::wraps` | Times `taken()` wrapped `at` back to `0` while earlier ring slices remained in use. |
 | `scan_ms` | ms (2 dp) | interval | wall time around `pages.work_into()` | Includes lock/scheduling jitter inside the `held(...)` closure, not pure CPU cycles. |
 | `stage_copy_ms` | ms (2 dp) | interval | wall time around `pages.stage()` | Not GPU copy/transfer time on the command queue. |
 | `send_ms` | ms (2 dp) | interval | wall time around `upload.send()` | Not GPU completion wait or presentation latency. |
@@ -62,7 +68,7 @@ Emitted from `crates/pengvin-vk/src/vk/feed.rs` (`diag_record()`).
 
 ## Known Sampling & Accounting Limitations
 
-1. **Snapshot inputs in `residency.rs::vram_low()`:** Currently populates `physical_total`, `host_available`, `gpu_heap_budget`, and `gpu_heap_usage`. `process_limit_remaining`, `streaming_cache_bytes`, and `shader_cache_bytes` remain `Default` (`None` / `0`).
+1. **Snapshot inputs in `residency.rs::vram_low()`:** Populates `physical_total`, `host_available`, `process_limit_remaining` (`pengvin_linux::mem::before_limit()` — Linux cgroup v2 remaining limit; Windows stub always returns `None`), `gpu_heap_budget`, `gpu_heap_usage`, and `streaming_cache_bytes` (live populated `DecodedShard::payload_bytes` adjusted via a single atomic add/sub in `pengvin-apu`, excluding unfaulted chunk capacity, `HashMap`, keys, and allocator overhead). `shader_cache_bytes` remains `0` (`Default`).
 2. **`ProfileMode::Off` vs tight memory:** In `pengvin-apu/src/memory.rs::MemoryCoordinator::evaluate()`, `raw` pressure classification still runs when `profile.is_tight_memory()` is true (e.g., 16 GB devices) even under `ProfileMode::Off`. This does not alter runtime behavior unless `POCKETVIN_UMA_COORDINATOR=1` is set.
 3. **MiB truncation in logs:** Fields ending in `_mib` use `bytes >> 20`. Internally, `CoordinatorStats` retains exact `u64` byte counts.
 4. **Driver-side vs Rust-side shadow tracking:** `changed_shadow_entries` and `zero_shadow_entries` observe Rust-side `feed/` shadow tracking only. Enabling `POCKETVIN_NO_SHADOW=1` changes the Mesa flag (`no_smem`) without removing Rust-side shadow tracking.

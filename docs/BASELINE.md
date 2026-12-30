@@ -1,0 +1,147 @@
+# PocketVIn Baseline & Repository Integrity Report (Milestone 0)
+
+> Generated read-only on `2026-12-30` against branch `handheld/core-engine`.
+> **No code changes, no commits, and no pushes** were made during Milestone 0.
+> Every claim below is tied directly to an exact git command, source file, or GitHub Actions CI run.
+
+---
+
+## 1. Repository Identity
+
+| Field | Verified Value |
+| --- | --- |
+| Local path | `/data/user/0/com.agy/files/PocketVIn` |
+| `origin` | `https://github.com/Devnur7727/PocketVIn.git` |
+| `upstream` | `https://seed.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho.git` |
+| Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
+| Active branch | `handheld/core-engine` |
+| `HEAD` | `19a3b4d81195245b7d2fd2285bb7a8a43d4c2319` |
+| `origin/handheld/core-engine` | `19a3b4d81195245b7d2fd2285bb7a8a43d4c2319` |
+| Commits ahead of `main` | **27** (`46 files changed, 2675 insertions(+), 89 deletions(-)`) |
+| Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
+| Untracked local files | `docs/ROADMAP.md` (plus this `docs/BASELINE.md`) |
+
+---
+
+## 2. Commit Summary Since Base (`main..HEAD`, 27 Commits)
+
+| # | SHA | Category | Summary of Change |
+| --- | --- | --- | --- |
+| 1 | `8447474` | docs | Added `docs/HANDHELD_ENGINE_PLAN.md` |
+| 2 | `ad9fc4b` | docs | Rebranded handheld fork to PocketVIn (`docs/POCKETVIN.md`) |
+| 3 | `cf72043` | feat | Added zero-dep `crates/pengvin-apu/` (`profile`, `memory`, `cpu`, `telemetry`, `lib`) |
+| 4 | `878c3eb` | feat | Wired initial APU pool/reserve/dstorage/start_heaps/no_shadow hooks *(defaults later restored to OFF in `d047c90`)* |
+| 5 | `643aa81` | feat | Wired topology/work_pool/spin_fixes/sender/pacing/compiler hooks *(defaults later restored to OFF in `d047c90`)* |
+| 6 | `706fd12` | docs/ci | Added `docs/RDNA3_AND_DRIVER_AUDIT.md` and `.github/workflows/pocketvin-check.yml` |
+| 7 | `6298acc` | fix | Replaced stray `blocks::RESERVE` references in `dstorage.rs` with `blocks::reserve_bytes()` |
+| 8 | `02b075a` | ci | Fixed Linux `libvulkan-dev` package name and added Windows `glslangValidator` step |
+| 9 | `4f750ae` | fix/ci | Guarded Windows-only `own_driver::outside_card()` in `crates/pengvin-vk/src/speed_log.rs` (`#[cfg(windows)]`); pinned Windows `glslang` 16.7.0 |
+| 10 | `83b884f` | docs | Noted existing `GFX11` branches in `RDNA3_AND_DRIVER_AUDIT.md`; added `docs/HANDHELD_BENCHMARK_GUIDE.md` |
+| 11 | `89d5f7c` | ci | Added `glslang.exe` → `glslangValidator.exe` copy alias on Windows CI |
+| 12 | `f90a146` | ci | Set `RUSTFLAGS="-C target-cpu=x86-64-v3"` and bumped cache key to `pocketvin-v2-*` |
+| 13 | `00736a5` | docs | Added `AGENTS.md` and `docs/PROJECT_RULES.md` |
+| 14 | `49ad603` | docs | Added `docs/architecture/{README,MEMORY_AND_FEED,CPU_SCHEDULING_AND_PACING,GPU_SHADERS_AND_REPLAY,STREAMING_AND_DSTORAGE}.md` |
+| 15 | `cfbce8c` | feat | Added always-opt-in `POCKETVIN_DISABLE_ARENA_COPIES` (`um/arena.rs::Part::wanted()`) |
+| 16 | `d047c90` | fix | Replaced `LazyLock<bool>` with explicit `DetectionState`; restored **conservative OFF defaults** under `POCKETVIN_PROFILE=auto`; wired 50 ms throttled `update_memory_snapshot()` into `residency.rs::vram_low()` (behind `POCKETVIN_UMA_COORDINATOR`) |
+| 17 | `7809cec` | feat | Added opt-in `POCKETVIN_DIAGNOSTICS=1` feed counters in `vk/feed.rs` |
+| 18 | `b3d3918` | feat | Wired opt-in `POCKETVIN_UMA_COORDINATOR=1` pressure hooks into `um.rs` and `dstorage/blocks.rs` |
+| 19 | `1b35346` | docs | Updated `GFX11` conditional-branch audit notes in `GPU_SHADERS_AND_REPLAY.md` |
+| 20 | `4ed21a1` | docs | Added `assets/pocketvin-logo.png` and updated public WIP `README.md` |
+| 21 | `66a040d` | fix | Renamed `pages_scanned`/`dirty_pages`/`shadow_ops` in `feed.rs`; added `CoordinatorStats`, `record_trim_request()`, `record_decoded_cache()` |
+| 22 | `9d16902` | feat | Separated 5 s interval vs cumulative coordinator metrics; renamed `decoded_chunk_storage_*`; added 5 deterministic `RuntimeState` unit tests and `docs/architecture/DIAGNOSTICS.md` |
+| 23 | `a1bd4aa` | docs | Fixed stale notes in `GPU_SHADERS_AND_REPLAY.md` (`list/commands.rs`, `GFX11` registry, `POCKETVIN_SLIM_RESERVE`) and documented `trim_decoded()` trigger caveat |
+| 24 | `9538a8e` | docs | Documented `d3d12x/frame/` gating (`FRAME_COMPILER` = `Never` + `nvidia::plan()`), `DirtyStages` pruning, and `queue/sender.rs` spin/present notes |
+| 25 | `520953e` | ci | Added compile-only `glslangValidator -V --target-env vulkan1.3` validation of candidate `GFX11` shaders on Linux and Windows |
+| 26 | `46c9fa9` | feat | Added `DECODED_NONEMPTY` + `should_trim_decoded_for_coordinator()` in `dstorage/blocks.rs` / `dstorage.rs` (opt-in under `POCKETVIN_UMA_COORDINATOR=1`) |
+| 27 | `19a3b4d` | docs | Added `POCKETVIN_DIAGNOSTICS=1` to baseline/bundle commands in `HANDHELD_BENCHMARK_GUIDE.md` |
+
+---
+
+## 3. CI Workflow & Verified Coverage
+
+Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workflows/pocketvin-check.yml)
+
+- **Triggers:** push to `handheld/core-engine` matching `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/{pengvin-apu,pengvin-linux,pengvin-game,pengvin-vk,pengvin-gpu,pengvin-hle}/**`, `.github/workflows/pocketvin-check.yml`, or `workflow_dispatch`.
+- **Note:** `docs/**`, `apps/**`, `crates/pengvin-core/**`, `crates/pengvin-loader/**`, `crates/pengvin-win32/**`, `crates/pengvin-shader/**`, and `patches/**` do **not** currently trigger CI or get checked by `cargo check`.
+- **Matrix:** `ubuntu-latest` (`Linux (Steam Deck path)`) and `windows-latest` (`Windows (ROG Ally Z1E path)`).
+- **Environment:** `RUSTFLAGS="-C target-cpu=x86-64-v3"`, Rust `1.100.1`, cache key `pocketvin-v2-${{ runner.os }}`.
+- **Steps executed:**
+  1. `cargo test -p pengvin-apu`
+  2. `cargo check -p pengvin-apu -p pengvin-linux -p pengvin-game -p pengvin-vk -p pengvin-gpu -p pengvin-hle`
+  3. Compile-only `glslangValidator -V --target-env vulkan1.3` check (not registered in `registry.rs`):
+     - `primary_shade.comp` (`-DPENGVIN_GFX11`)
+     - `irradiance_cache_shade_verify.comp` (`-DPENGVIN_GFX11 -DIRRADIANCE_CACHE_SHADE`)
+     - `vehicle.frag` (`-DPENGVIN_GFX11` and `-DPENGVIN_GFX11 -DPENGVIN_QUAD_MASK`)
+
+### Recent Verified CI Runs (GitHub Actions API)
+
+| Run ID | SHA | Status | Conclusion | Created (UTC) |
+| --- | --- | --- | --- | --- |
+| `52680347730` | `19a3b4d` | `completed` | `success` | `2026-12-30T04:37:24Z` |
+| `52621783176` | `9538a8e` | `completed` | `success` | `2026-12-29T21:53:15Z` |
+| `52618953287` | `66a040d` | `completed` | `success` | `2026-12-29T21:36:12Z` |
+| `52616410442` | `1b35346` | `completed` | `success` | `2026-12-29T21:21:14Z` |
+
+*(Verified on Android via read-only GitHub API query; no local `cargo` toolchain exists on this Android host.)*
+
+---
+
+## 4. Build/Test Commands, Feature Flags & Platform Files
+
+### Exact Build Commands (from repo scripts & CI)
+- **CI tests:** `cargo test -p pengvin-apu`
+- **CI check:** `cargo check -p pengvin-apu -p pengvin-linux -p pengvin-game -p pengvin-vk -p pengvin-gpu -p pengvin-hle`
+- **Linux release (`install.sh:542`):** `cargo build --release --locked -p pengvin "${features[@]}" "${jobs[@]}"`
+- **Windows release (`build-windows.ps1`):** `RUSTFLAGS="-C target-cpu=x86-64-v3"`, `CC/CXX_x86_64_pc_windows_msvc=clang-cl`, `cargo build --release --target x86_64-pc-windows-msvc -p pengvin`
+
+### Cargo Feature Flags (Modified Core Crates)
+- `pengvin-vk`: `diagnostics = ["frame-work", "pengvin-linux/diagnostics"]`, `frame-work = []`
+- `pengvin-gpu`: `diagnostics = ["frame-work", "pengvin-linux/diagnostics", "pengvin-vk/diagnostics"]`, `frame-work = ["dep:serde_json", "pengvin-vk/frame-work"]`, `op-tally = ["pengvin-shader/op-tally"]`
+- `pengvin-hle`: `diagnostics = ["pengvin-gpu/diagnostics", "pengvin-loader/diagnostics", "rico/diagnostics"]`
+- `pengvin-linux`: `diagnostics = []`
+- `pengvin-game`: `testing = []`
+- `pengvin-apu`: zero external dependencies, no feature flags.
+
+### Platform-Specific Files (`*_windows*`)
+- **Total matching files:** 59 across `apps/` and `crates/` (e.g., `mem_windows.rs`, `cpu_windows.rs`, `futex_windows.rs`, `far_windows.rs`, `large_windows.rs`, `adapters_windows.rs`, `screen_windows.rs`, `mesa_windows.rs`).
+
+### Ignored / Hardware- / Title-Dependent Tests (`40` total `#[ignore]` attributes)
+- **Hardware / patched RADV / Vulkan required:**
+  - `pengvin-gpu`: `kernels.rs:154`, `list/clear_tests.rs:116`, `list/shadow_tests.rs:53`
+  - `pengvin-hle`: `modules/dstorage.rs:2885`
+  - `pengvin-vk`: `vk/feed/tests.rs:978`, `vk/instructions.rs:{327,366,391,412,474}`, `vk/native_mix_tests.rs:240`, `vk/recode_diff_tests.rs` (9 tests), `vk/tests.rs:{24,422}`
+- **Linux kernel `userfaultfd` required:**
+  - `pengvin-linux`: `mem/dirty/tests.rs:{93,139,185,230}`
+  - `pengvin-vk`: `vk/feed/watch.rs:{330,351}`
+- **Retail title files required:**
+  - `pengvin-game`: `constant_heap.rs:593`, `entity_lookup.rs:356`, `hooks/tests.rs:{53,111}`, `leg_ik_bound.rs:825`
+  - `pengvin-gpu`: `d3d12x/shipped.rs:{948,1060}`
+  - `pengvin-loader`: `tests/native_cxx_throw.rs:116`
+- **Other host/asset dependencies:**
+  - `pengvin-gui`: `locale.rs:525` (`writes translations/pengvin.pot`)
+  - `pengvin-win32`: `crt.rs:1940` (`de_AT.UTF-8`), `float_sums.rs:283`
+  - `apps/pengvin`: `setup/dlssnr/model.rs:330` (`reads NVIDIA's DLL`)
+
+---
+
+## 5. Graphics-Quality Integrity Check (`main..HEAD`)
+
+- **Keyword scan** across `git diff main..HEAD -- crates/ apps/ patches/` for `resolution|lod|mip|aniso|filter|fxaa|taa|fsr|dlss|preset|quality|graphics_settings|shadow_res|foliage_density|draw_dist|texture_size`: **no matches**.
+- **Quality-sensitive path check** across `git diff --name-only main..HEAD`: **zero** edits to `.comp`, `.mesh`, `.frag`, `.glsl`, `patches/`, `graphics_settings`, `mips/`, `native/registry.rs`, or texture code (only doc file `docs/architecture/GPU_SHADERS_AND_REPLAY.md`).
+- **Conclusion:** Zero graphics-quality reductions introduced on `handheld/core-engine`.
+
+---
+
+## 6. What Is Verified vs Unverified
+
+| Claim | Status | Basis |
+| --- | --- | --- |
+| `pengvin-apu` unit tests pass (Linux + Windows) | Verified | CI run `52680347730` |
+| 6 modified core crates pass `cargo check` (Linux + Windows) | Verified | CI run `52680347730` |
+| 4 candidate `GFX11` shader builds compile to Vulkan 1.3 SPIR-V | Verified (compile-only) | CI run `52680347730` |
+| `main..HEAD` makes zero graphics-quality reductions | Verified | `git diff` + path audit |
+| Full `cargo test` on `pengvin-vk`/`pengvin-gpu`/`pengvin-hle`/`pengvin-linux`/`pengvin-game` | **Unverified** | Not run in CI |
+| Full release binary build (`install.sh` / `build-windows.ps1`) | **Unverified** | Not run in CI |
+| Runtime correctness / rendering / RDNA3 shader output | **Unverified** | Requires Steam Deck / ROG Ally Z1E |
+| `POCKETVIN_DIAGNOSTICS=1` overhead, FPS, 1%/0.1% lows, power, bandwidth | **Unverified** | Requires Steam Deck / ROG Ally Z1E |
+| `POCKETVIN_DISABLE_ARENA_COPIES=1`, `POCKETVIN_NO_SHADOW=1`, `POCKETVIN_UMA_COORDINATOR=1` | **Unverified** | Opt-in only; require proof & hardware tests |
