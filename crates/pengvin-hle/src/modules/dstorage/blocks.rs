@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -249,7 +249,16 @@ impl DecodedShard {
 
 static DECODED: OnceLock<[RwLock<DecodedShard>; DECODED_SHARDS]> = OnceLock::new();
 static DECODED_LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
+static DECODED_NONEMPTY: AtomicBool = AtomicBool::new(false);
 static DECODED_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// True only when `POCKETVIN_UMA_COORDINATOR=1` requests deferral and decoded chunk storage
+/// still holds chunks. Clears automatically after `trim_decoded()` drains all shards.
+pub(super) fn should_trim_decoded_for_coordinator() -> bool {
+    pengvin_apu::uma_coordinator_enabled()
+        && pengvin_apu::last_memory_decision().is_some_and(|d| d.defer_noncritical_work)
+        && DECODED_NONEMPTY.load(Ordering::Acquire)
+}
 
 fn decoded_shards() -> &'static [RwLock<DecodedShard>; DECODED_SHARDS] {
     DECODED.get_or_init(|| std::array::from_fn(|_| RwLock::new(DecodedShard::default())))
@@ -343,6 +352,9 @@ pub(super) fn put_decoded(key: DecodedKey, bytes: &[u8]) {
             Vec::new()
         };
         s.insert(key, bytes);
+        if !s.chunks.is_empty() {
+            DECODED_NONEMPTY.store(true, Ordering::Release);
+        }
         dropped
     };
     drop(dropped);
@@ -388,11 +400,13 @@ pub(super) fn clear() {
             drop(released);
         }
     }
+    DECODED_NONEMPTY.store(false, Ordering::Release);
     DECODED_LIMIT.store(usize::MAX, Ordering::Relaxed);
 }
 
 pub(super) fn trim_decoded(free: usize) {
     let Some(shards) = DECODED.get() else {
+        DECODED_NONEMPTY.store(false, Ordering::Release);
         return;
     };
     let limit = decoded_limit(free);
@@ -400,6 +414,7 @@ pub(super) fn trim_decoded(free: usize) {
     let track = pengvin_apu::diagnostics_enabled() || pengvin_apu::uma_coordinator_enabled();
     let mut reclaimed = 0u64;
     let mut retained = 0u64;
+    let mut non_empty = false;
     for shard in shards {
         let mut s = shard.write().unwrap_or_else(|e| e.into_inner());
         let before = if track {
@@ -408,6 +423,9 @@ pub(super) fn trim_decoded(free: usize) {
             0
         };
         let dropped = s.shrink_to(limit);
+        if !s.chunks.is_empty() {
+            non_empty = true;
+        }
         if track {
             let after = (s.chunks.len() * s.chunk_bytes) as u64;
             reclaimed = reclaimed.saturating_add(before.saturating_sub(after));
@@ -416,6 +434,7 @@ pub(super) fn trim_decoded(free: usize) {
         drop(s);
         drop(dropped);
     }
+    DECODED_NONEMPTY.store(non_empty, Ordering::Release);
     if track {
         pengvin_apu::record_decoded_chunk_storage(reclaimed, retained);
     }

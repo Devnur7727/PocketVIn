@@ -899,13 +899,21 @@ fn work(scheduler: &'static Scheduler, index: usize) {
             }
             let now = Instant::now();
             let idle = idle.get_or_insert_with(|| buffers::Idle::new(now, &buffers::LARGE));
+            let coord_trim = blocks::should_trim_decoded_for_coordinator();
             if idle.check.is_some_and(|at| now >= at) {
                 drop(lanes);
                 let (_, available) = blocks::available();
                 idle.trim(now, available, &buffers::LARGE);
-                if available <= blocks::reserve_bytes() {
+                if coord_trim || available <= blocks::reserve_bytes() {
                     blocks::trim_decoded(available);
                 }
+                lanes = scheduler.lock();
+                continue;
+            }
+            if coord_trim {
+                drop(lanes);
+                let (_, available) = blocks::available();
+                blocks::trim_decoded(available);
                 lanes = scheduler.lock();
                 continue;
             }
