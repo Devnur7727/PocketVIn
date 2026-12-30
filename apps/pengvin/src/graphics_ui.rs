@@ -397,7 +397,7 @@ pub fn label(entry: &Entry, value: &toml::Value) -> String {
 const LOOK: [&str; 4] =
     ["graphics.motion_blur", "graphics.motion_blur_limit", "graphics.motion_blur_scale", "graphics.sharpen_enabled"];
 
-/// Whether `value` is outside the range of all built-in presets, including Handheld.
+/// Whether `value` is outside the range of all built-in presets, including HandheldLow and Handheld.
 fn past_consoles(entry: &Entry, value: &toml::Value) -> bool {
     // At f32, the width the settings hold: see `same`.
     let place = |value: &toml::Value| match &entry.shape {
@@ -406,7 +406,7 @@ fn past_consoles(entry: &Entry, value: &toml::Value) -> bool {
             .or_else(|| value.as_integer().map(|number| number as f32))
             .or_else(|| value.as_bool().map(f32::from)),
     };
-    let consoles = [Preset::Handheld, Preset::SeriesS, Preset::SeriesX, Preset::Ps5, Preset::Ps5Pro]
+    let consoles = [Preset::HandheldLow, Preset::Handheld, Preset::SeriesS, Preset::SeriesX, Preset::Ps5, Preset::Ps5Pro]
         .map(|preset| find(under(preset), &entry.key).value.as_ref().and_then(place));
     !LOOK.contains(&entry.key.as_str())
         && place(value).is_some_and(|at| {

@@ -2877,7 +2877,7 @@ fn session_settings(s: &Settings) -> (pengvin_runtime::settings::Settings, pengv
         frame_interval: s.display.frame_interval,
         hold_watchdog: s.dev.hold_watchdog,
         separate_ui: amd_fg || ngx_fg || s.prepare_xefg(),
-        series_s_ui: matches!(s.graphics.preset, pengvin_game::graphics_settings::Preset::Handheld | pengvin_game::graphics_settings::Preset::SeriesS),
+        series_s_ui: matches!(s.graphics.preset, pengvin_game::graphics_settings::Preset::HandheldLow | pengvin_game::graphics_settings::Preset::Handheld | pengvin_game::graphics_settings::Preset::SeriesS),
         first_person: s.title.first_person,
     };
     let runtime = pengvin_runtime::settings::Settings {

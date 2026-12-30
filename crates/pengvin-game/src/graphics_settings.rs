@@ -36,6 +36,8 @@ pub const ADVANCED: usize = SYSTEM + 0x90;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
+    /// Logical ultra-low user-selectable preset below `Handheld` for constrained 10–15 W APUs.
+    HandheldLow,
     /// Series S, with less than any console draws, for the graphics of a handheld's processor.
     Handheld,
     SeriesS,
@@ -47,6 +49,7 @@ pub enum Preset {
 }
 
 pengvin_core::choices!(Preset {
+    Preset::HandheldLow => "Handheld Low",
     Preset::Handheld => "Handheld",
     Preset::SeriesS => "Xbox Series S",
     Preset::SeriesX => "Xbox Series X",
@@ -59,7 +62,7 @@ impl Preset {
     pub fn key(self) -> u32 {
         use crate::console_preset as key;
         match self {
-            Preset::Handheld | Preset::SeriesS => key::SERIES_S,
+            Preset::HandheldLow | Preset::Handheld | Preset::SeriesS => key::SERIES_S,
             Preset::SeriesX => key::SERIES_X,
             Preset::Ps5 => key::PS5,
             Preset::Ps5Pro => key::PS5_PRO,
@@ -292,6 +295,7 @@ macro_rules! graphics {
             pub fn preset_values(preset: Preset) -> Graphics {
                 use {Quality::{High, Low, Medium, Ultra}, Switch::{Off, On}};
                 let column = match preset {
+                    Preset::HandheldLow => return Self::handheld_low(),
                     Preset::Handheld => return Self::handheld(),
                     Preset::SeriesS => 0,
                     Preset::SeriesX => 1,
@@ -493,13 +497,35 @@ impl Graphics {
         }
     }
 
+    /// Lower user-selectable preset below `Handheld` for constrained 10–15 W handheld APUs.
+    /// Never enabled automatically by core-engine policies.
+    fn handheld_low() -> Self {
+        use Quality::Low;
+        Self {
+            global_illumination_quality: Some(Low),
+            texture_quality: Some(Low),
+            vehicle_max_texture_quality: Some(Low),
+            max_tex_upgrades_per_frame: Some(3),
+            grass_lod: Some(0.35),
+            lod_scale: Some(0.8),
+            shadow_particle_shadows: Some(false),
+            motion_blur: Some(false),
+            coarse_shading: Some(true),
+            ssro_sample_count: Some(1),
+            manual_mip_bias: Some(0.0),
+            ..Self::handheld()
+        }
+    }
+
     /// These settings with every one the player left alone at its preset's value, where the title has no such preset.
     pub fn over_the_console_preset(&self) -> Self {
-        if self.preset != Preset::Handheld {
-            return self.clone();
-        }
+        let base = match self.preset {
+            Preset::HandheldLow => Self::handheld_low(),
+            Preset::Handheld => Self::handheld(),
+            _ => return self.clone(),
+        };
         let mut out = self.clone();
-        out.fill(&Self::handheld());
+        out.fill(&base);
         out
     }
 }
@@ -690,4 +716,36 @@ pub(crate) fn title_image() -> Option<Vec<u8>> {
         image[s.rva as usize..s.rva as usize + len].copy_from_slice(&file[from..from + len]);
     }
     Some(image)
+}
+
+#[cfg(test)]
+mod handheld_low_tests {
+    use super::*;
+
+    #[test]
+    fn handheld_low_is_valid_and_below_handheld() {
+        let base = Graphics::preset_values(Preset::Handheld);
+        let low = Graphics::preset_values(Preset::HandheldLow);
+        assert!(low.validate().is_ok());
+        assert_eq!(Preset::HandheldLow.key(), Preset::SeriesS.key());
+        assert_eq!(low.global_illumination_quality, Some(Quality::Low));
+        assert_eq!(low.texture_quality, Some(Quality::Low));
+        assert_eq!(low.coarse_shading, Some(true));
+        assert_eq!(low.motion_blur, Some(false));
+        assert_eq!(low.shadow_particle_shadows, Some(false));
+        assert_eq!(low.ssro_sample_count, Some(1));
+        assert_eq!(low.max_tex_upgrades_per_frame, Some(3));
+        assert_eq!(low.manual_mip_bias, Some(0.0));
+        assert!(low.grass_lod.unwrap() < base.grass_lod.unwrap());
+        assert!(low.lod_scale.unwrap() < base.lod_scale.unwrap());
+
+        let custom = Graphics {
+            preset: Preset::HandheldLow,
+            texture_quality: Some(Quality::Medium),
+            ..Graphics::default()
+        };
+        let resolved = custom.over_the_console_preset();
+        assert_eq!(resolved.texture_quality, Some(Quality::Medium));
+        assert_eq!(resolved.global_illumination_quality, Some(Quality::Low));
+    }
 }

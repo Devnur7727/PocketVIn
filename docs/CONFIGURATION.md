@@ -35,5 +35,8 @@
 | `POCKETVIN_DISABLE_ARENA_COPIES` | `false` | `um/arena.rs:78` | Skips 100 MiB NT streaming-store copies (`written()` returns `false` → falls back to `feed`). Source-proven safe fallback; unmeasured perf. |
 | `POCKETVIN_PRESENT_BESIDE` | unset (uses `PRESENT_BESIDE` switch) | `queue/sender.rs:106` | Forces `PRESENT_BESIDE` `1` or `0` on AMD/RADV. Unmeasured on Deck/Ally. |
 
-## 4. Rollback
+## 4. User-Selectable Graphics Presets (`graphics.preset`)
+Separate from core-engine `POCKETVIN_*` flags (which **never** reduce visual quality): `graphics.preset = "handheld_low"` (**Handheld Low**) is an optional, explicit user-selectable preset below `Handheld` (`Series S` base + `Low` GI/textures/vehicle textures, `max_tex_upgrades_per_frame = 3`, `grass_lod = 0.35`, `lod_scale = 0.8`, `shadow_particle_shadows = false`, `motion_blur = false`, `vrsEnabled = true`, `ssro_sample_count = 1`, `manual_mip_bias = 0.0`). Default preset selection is unchanged.
+
+## 5. Rollback
 Unset all `POCKETVIN_*` environment variables (or set `POCKETVIN_PROFILE=auto` with no per-feature flags) to return immediately to exact baseline WingVIn v0.1.19 behavior.

@@ -471,7 +471,7 @@ impl State {
         let loaded = self.snapshot.as_ref()?.loaded.as_ref().ok()?;
         // The preset a quick pick not written yet sets, too.
         let preset = self.preset().map_or(loaded.resolved.settings.graphics.preset, |(preset, _)| preset);
-        let chosen = if matches!(preset, Preset::Handheld | Preset::SeriesS) { Console::SeriesS } else { Console::SeriesX };
+        let chosen = if matches!(preset, Preset::HandheldLow | Preset::Handheld | Preset::SeriesS) { Console::SeriesS } else { Console::SeriesX };
         Some((Suggested::of(card, self.output_size(), loaded.native_dlss, Some(chosen))?, gpu_label(card, None)))
     }
 

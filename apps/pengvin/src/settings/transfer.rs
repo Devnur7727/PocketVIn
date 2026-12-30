@@ -259,6 +259,7 @@ const SUMMARY_KEYS: &[&str] = &[
 
 fn preset_short(preset: Preset) -> &'static str {
     match preset {
+        Preset::HandheldLow => "Handheld Low",
         Preset::Handheld => "Handheld",
         Preset::SeriesS => "Series S",
         Preset::SeriesX => "Series X",
