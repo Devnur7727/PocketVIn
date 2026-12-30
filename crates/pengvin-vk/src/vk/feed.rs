@@ -18,7 +18,7 @@ mod parallel;
 mod shadows;
 pub(crate) mod watch;
 
-pub use card::{On, VkCopies};
+pub use card::{On, RingStats, VkCopies};
 use shadows::{FxHashMap, HolderBlockCache, Shadows};
 pub use watch::Dirty;
 
@@ -315,6 +315,11 @@ pub enum Flushed {
 
 pub trait Copies {
     fn budget(&self) -> usize;
+
+    /// Point-in-time and cumulative staging-ring statistics (queried only when `POCKETVIN_DIAGNOSTICS=1`).
+    fn ring_stats(&self) -> RingStats {
+        RingStats::default()
+    }
 
     /// Reserves a host-cached staging slice of up to `want` bytes (at least `min_len`) directly
     /// inside the copy ring so `Pages::stage` can write into it once without a separate host buffer.
@@ -721,11 +726,16 @@ struct FeedDiag {
     copies_sent: u64,
     changed_shadow_entries: u64,
     zero_shadow_entries: u64,
+    direct_batches: u64,
+    host_batches: u64,
+    wait_results: u64,
     scan_ns: u64,
     stage_copy_ns: u64,
     send_ns: u64,
     shadow_keep_ns: u64,
 }
+
+static WAIT_RESULTS: AtomicU64 = AtomicU64::new(0);
 
 #[allow(clippy::too_many_arguments)]
 fn diag_record(
@@ -737,6 +747,9 @@ fn diag_record(
     copies_sent: u64,
     changed_shadow_entries: u64,
     zero_shadow_entries: u64,
+    direct_batches: u64,
+    host_batches: u64,
+    ring: RingStats,
     scan_ns: u64,
     stage_copy_ns: u64,
     send_ns: u64,
@@ -758,6 +771,10 @@ fn diag_record(
     d.copies_sent = d.copies_sent.saturating_add(copies_sent);
     d.changed_shadow_entries = d.changed_shadow_entries.saturating_add(changed_shadow_entries);
     d.zero_shadow_entries = d.zero_shadow_entries.saturating_add(zero_shadow_entries);
+    d.direct_batches = d.direct_batches.saturating_add(direct_batches);
+    d.host_batches = d.host_batches.saturating_add(host_batches);
+    let waits = WAIT_RESULTS.swap(0, Ordering::Relaxed);
+    d.wait_results = d.wait_results.saturating_add(waits);
     d.scan_ns = d.scan_ns.saturating_add(scan_ns);
     d.stage_copy_ns = d.stage_copy_ns.saturating_add(stage_copy_ns);
     d.send_ns = d.send_ns.saturating_add(send_ns);
@@ -783,6 +800,12 @@ fn diag_record(
             copies_sent = d.copies_sent,
             changed_shadow_entries = d.changed_shadow_entries,
             zero_shadow_entries = d.zero_shadow_entries,
+            direct_batches_5s = d.direct_batches,
+            host_batches_5s = d.host_batches,
+            wait_results_5s = d.wait_results,
+            ring_hwm_mib = ring.high_water >> 20,
+            ring_in_use_mib = ring.in_use >> 20,
+            ring_wraps_total = ring.wraps,
             scan_ms = format_args!("{:.2}", d.scan_ns as f64 / 1e6),
             stage_copy_ms = format_args!("{:.2}", d.stage_copy_ns as f64 / 1e6),
             send_ms = format_args!("{:.2}", d.send_ns as f64 / 1e6),
@@ -3577,6 +3600,8 @@ impl<C: Copies, W: Watch> Feed<C, W> {
         let mut shadow_keep_ns = 0u64;
         let mut changed_shadow_entries = 0u64;
         let mut zero_shadow_entries = 0u64;
+        let mut direct_batches = 0u64;
+        let mut host_batches = 0u64;
         parts::part("work");
         let budget = copies.budget();
         let mut waits: Vec<(VkSemaphore, u64)> = Vec::new();
@@ -3598,10 +3623,16 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                 let want = budget.min(rem_bytes).max(PAGE as usize);
                 let mut upload = match copies.reserve_direct(want, PAGE as usize) {
                     Ok(Some((at, ptr, cap))) if !ptr.is_null() && cap >= PAGE as usize => {
+                        if diag {
+                            direct_batches = direct_batches.saturating_add(1);
+                        }
                         Upload::Ring { at, ptr, cap, len: 0 }
                     }
                     Ok(Some(_)) => break 'copy Some(Err(VK_ERROR_INITIALIZATION_FAILED)),
                     Ok(None) => {
+                        if diag {
+                            host_batches = host_batches.saturating_add(1);
+                        }
                         host.clear();
                         Upload::Host { bytes: host, budget }
                     }
@@ -3658,6 +3689,9 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                     match sent {
                         Ok(SendResult::Ok) => {}
                         Ok(SendResult::Wait(sem, val)) => {
+                            if diag {
+                                WAIT_RESULTS.fetch_add(1, Ordering::Relaxed);
+                            }
                             break 'copy Some(Ok(Flushed::Wait(sem, val)));
                         }
                         Err(result) => break 'copy Some(Err(result)),
@@ -3734,6 +3768,9 @@ impl<C: Copies, W: Watch> Feed<C, W> {
                 copies_sent,
                 changed_shadow_entries,
                 zero_shadow_entries,
+                direct_batches,
+                host_batches,
+                copies.ring_stats(),
                 scan_ns,
                 stage_copy_ns,
                 send_ns,

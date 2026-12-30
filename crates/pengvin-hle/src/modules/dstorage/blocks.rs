@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -155,6 +155,7 @@ struct DecodedShard {
     max_chunks: usize,
     chunk_bytes: usize,
     limit: usize,
+    payload_bytes: usize,
 }
 
 impl Default for DecodedShard {
@@ -172,6 +173,7 @@ impl DecodedShard {
             max_chunks: 0,
             chunk_bytes,
             limit: 0,
+            payload_bytes: 0,
         }
     }
 
@@ -182,6 +184,7 @@ impl DecodedShard {
                 self.map.remove(&key);
             }
         }
+        self.payload_bytes = self.payload_bytes.saturating_sub(chunk.data.len());
         chunk.data.clear();
         self.oldest = self.oldest.wrapping_add(1);
         Some(chunk)
@@ -204,6 +207,7 @@ impl DecodedShard {
         };
         let slot = Slot { chunk: newest, off: chunk.data.len() as u32, len: bytes.len() as u32 };
         chunk.data.extend_from_slice(bytes);
+        self.payload_bytes = self.payload_bytes.saturating_add(bytes.len());
         chunk.keys.push(key);
         self.map.insert(key, slot);
     }
@@ -249,15 +253,38 @@ impl DecodedShard {
 
 static DECODED: OnceLock<[RwLock<DecodedShard>; DECODED_SHARDS]> = OnceLock::new();
 static DECODED_LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
-static DECODED_NONEMPTY: AtomicBool = AtomicBool::new(false);
+static DECODED_CHUNKS: AtomicUsize = AtomicUsize::new(0);
 static DECODED_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 
+fn apply_chunk_delta_to(counter: &AtomicUsize, before: usize, after: usize) {
+    if after > before {
+        counter.fetch_add(after - before, Ordering::Release);
+    } else if before > after {
+        counter.fetch_sub(before - after, Ordering::Release);
+    }
+}
+
+fn apply_chunk_and_payload_delta(
+    before_chunks: usize,
+    after_chunks: usize,
+    before_payload: usize,
+    after_payload: usize,
+) {
+    apply_chunk_delta_to(&DECODED_CHUNKS, before_chunks, after_chunks);
+    if after_payload > before_payload {
+        pengvin_apu::add_decoded_payload_live((after_payload - before_payload) as u64);
+    } else if before_payload > after_payload {
+        pengvin_apu::sub_decoded_payload_live((before_payload - after_payload) as u64);
+    }
+}
+
 /// True only when `POCKETVIN_UMA_COORDINATOR=1` requests deferral and decoded chunk storage
-/// still holds chunks. Clears automatically after `trim_decoded()` drains all shards.
+/// still holds chunks. Uses an exact atomic chunk counter updated under each shard's write lock,
+/// avoiding lost-wakeup races between `put_decoded()` and `trim_decoded()`.
 pub(super) fn should_trim_decoded_for_coordinator() -> bool {
     pengvin_apu::uma_coordinator_enabled()
         && pengvin_apu::last_memory_decision().is_some_and(|d| d.defer_noncritical_work)
-        && DECODED_NONEMPTY.load(Ordering::Acquire)
+        && DECODED_CHUNKS.load(Ordering::Acquire) != 0
 }
 
 fn decoded_shards() -> &'static [RwLock<DecodedShard>; DECODED_SHARDS] {
@@ -346,15 +373,15 @@ pub(super) fn put_decoded(key: DecodedKey, bytes: &[u8]) {
     let shard = &decoded_shards()[key.shard()];
     let dropped = {
         let mut s = shard.write().unwrap_or_else(|e| e.into_inner());
+        let before_chunks = s.chunks.len();
+        let before_payload = s.payload_bytes;
         let dropped = if s.limit != limit {
             s.shrink_to(limit)
         } else {
             Vec::new()
         };
         s.insert(key, bytes);
-        if !s.chunks.is_empty() {
-            DECODED_NONEMPTY.store(true, Ordering::Release);
-        }
+        apply_chunk_and_payload_delta(before_chunks, s.chunks.len(), before_payload, s.payload_bytes);
         dropped
     };
     drop(dropped);
@@ -397,16 +424,15 @@ pub(super) fn clear() {
     if let Some(shards) = DECODED.get() {
         for shard in shards {
             let released = std::mem::take(&mut *shard.write().unwrap_or_else(|e| e.into_inner()));
+            apply_chunk_and_payload_delta(released.chunks.len(), 0, released.payload_bytes, 0);
             drop(released);
         }
     }
-    DECODED_NONEMPTY.store(false, Ordering::Release);
     DECODED_LIMIT.store(usize::MAX, Ordering::Relaxed);
 }
 
 pub(super) fn trim_decoded(free: usize) {
     let Some(shards) = DECODED.get() else {
-        DECODED_NONEMPTY.store(false, Ordering::Release);
         return;
     };
     let limit = decoded_limit(free);
@@ -414,27 +440,26 @@ pub(super) fn trim_decoded(free: usize) {
     let track = pengvin_apu::diagnostics_enabled() || pengvin_apu::uma_coordinator_enabled();
     let mut reclaimed = 0u64;
     let mut retained = 0u64;
-    let mut non_empty = false;
     for shard in shards {
         let mut s = shard.write().unwrap_or_else(|e| e.into_inner());
+        let before_chunks = s.chunks.len();
+        let before_payload = s.payload_bytes;
         let before = if track {
-            (s.chunks.len() * s.chunk_bytes) as u64
+            (before_chunks * s.chunk_bytes) as u64
         } else {
             0
         };
         let dropped = s.shrink_to(limit);
-        if !s.chunks.is_empty() {
-            non_empty = true;
-        }
+        let after_chunks = s.chunks.len();
+        apply_chunk_and_payload_delta(before_chunks, after_chunks, before_payload, s.payload_bytes);
         if track {
-            let after = (s.chunks.len() * s.chunk_bytes) as u64;
+            let after = (after_chunks * s.chunk_bytes) as u64;
             reclaimed = reclaimed.saturating_add(before.saturating_sub(after));
             retained = retained.saturating_add(after);
         }
         drop(s);
         drop(dropped);
     }
-    DECODED_NONEMPTY.store(non_empty, Ordering::Release);
     if track {
         pengvin_apu::record_decoded_chunk_storage(reclaimed, retained);
     }
@@ -587,4 +612,56 @@ pub(super) fn decode<E>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(id: u64) -> DecodedKey {
+        DecodedKey::new((1, 2, 4096, 3), id, 16, 0, 16, 0)
+    }
+
+    #[test]
+    fn chunk_counter_tracks_insert_retire_and_shrink_without_lost_updates() {
+        let counter = AtomicUsize::new(0);
+        let mut s0 = DecodedShard::new(64);
+        let mut s1 = DecodedShard::new(64);
+
+        // Allocate 1 chunk in shard 0.
+        let b0 = s0.chunks.len();
+        let _ = s0.shrink_to(128);
+        s0.insert(key(1), &[1u8; 40]);
+        apply_chunk_delta_to(&counter, b0, s0.chunks.len());
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        assert_eq!(s0.payload_bytes, 40);
+
+        // Simulate concurrent trim on shard 1 while shard 0 still holds 1 chunk.
+        let b1 = s1.chunks.len();
+        let _ = s1.shrink_to(0);
+        apply_chunk_delta_to(&counter, b1, s1.chunks.len());
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        assert_eq!(s1.payload_bytes, 0);
+
+        // Allocate a second chunk in shard 0.
+        let b0 = s0.chunks.len();
+        s0.insert(key(2), &[2u8; 40]);
+        apply_chunk_delta_to(&counter, b0, s0.chunks.len());
+        assert_eq!(counter.load(Ordering::Acquire), 2);
+        assert_eq!(s0.payload_bytes, 80);
+
+        // Inserting a third retires the oldest chunk and reuses it (delta = 0).
+        let b0 = s0.chunks.len();
+        s0.insert(key(3), &[3u8; 40]);
+        apply_chunk_delta_to(&counter, b0, s0.chunks.len());
+        assert_eq!(counter.load(Ordering::Acquire), 2);
+        assert_eq!(s0.payload_bytes, 80);
+
+        // Drain shard 0 to 0.
+        let b0 = s0.chunks.len();
+        let _ = s0.shrink_to(0);
+        apply_chunk_delta_to(&counter, b0, s0.chunks.len());
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+        assert_eq!(s0.payload_bytes, 0);
+    }
 }

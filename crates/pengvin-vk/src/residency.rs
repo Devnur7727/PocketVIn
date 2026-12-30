@@ -88,8 +88,10 @@ impl BudgetSample {
             Some(pengvin_apu::update_memory_snapshot(pengvin_apu::MemorySnapshot {
                 physical_total: pengvin_linux::mem::total() as u64,
                 host_available: pengvin_linux::mem::available() as u64,
+                process_limit_remaining: pengvin_linux::mem::before_limit(),
                 gpu_heap_budget: (self.vram_total > 0).then_some(self.vram_total),
                 gpu_heap_usage: (self.vram_total > 0).then_some(self.vram_used),
+                streaming_cache_bytes: pengvin_apu::decoded_chunk_storage_live_bytes(),
                 ..Default::default()
             }))
         } else {

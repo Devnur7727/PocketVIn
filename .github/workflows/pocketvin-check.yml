@@ -82,6 +82,11 @@ jobs:
       - name: Run pengvin-apu unit tests
         run: cargo test -p pengvin-apu
 
+      - name: Run pure-software core unit tests (dstorage blocks & feed ring)
+        run: |
+          cargo test -p pengvin-hle --lib modules::dstorage::blocks::tests
+          cargo test -p pengvin-vk --lib vk::feed::card::tests
+
       - name: Check modified core engine crates
         run: |
           cargo check -p pengvin-apu -p pengvin-linux -p pengvin-game -p pengvin-vk -p pengvin-gpu -p pengvin-hle

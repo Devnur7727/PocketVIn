@@ -11,10 +11,21 @@ pub const STAGING: u64 = 64 << 20;
 
 pub const BUDGET: usize = (STAGING / 4) as usize;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RingStats {
+    pub capacity: u64,
+    pub high_water: u64,
+    pub wraps: u64,
+    pub in_use: u64,
+}
+
 #[derive(Debug)]
 pub(super) struct Ring {
     size: u64,
     head: u64,
+    in_use: u64,
+    high_water: u64,
+    wraps: u64,
     used: VecDeque<(u64, u64, u64)>,
 }
 
@@ -23,7 +34,19 @@ impl Ring {
         Self {
             size,
             head: 0,
+            in_use: 0,
+            high_water: 0,
+            wraps: 0,
             used: VecDeque::new(),
+        }
+    }
+
+    pub fn stats(&self) -> RingStats {
+        RingStats {
+            capacity: self.size,
+            high_water: self.high_water,
+            wraps: self.wraps,
+            in_use: self.in_use,
         }
     }
 
@@ -74,20 +97,29 @@ impl Ring {
     }
 
     pub fn taken(&mut self, value: u64, at: u64, len: u64) {
+        if at == 0 && self.head != 0 && !self.used.is_empty() {
+            self.wraps = self.wraps.saturating_add(1);
+        }
         self.head = at + len;
         self.used.push_back((value, at, at + len));
+        self.in_use = self.in_use.saturating_add(len);
+        if self.in_use > self.high_water {
+            self.high_water = self.in_use;
+        }
     }
 
     pub fn settle(&mut self, reached: u64) {
-        while self
+        while let Some(&(_, start, end)) = self
             .used
             .front()
-            .is_some_and(|&(value, _, _)| value <= reached)
+            .filter(|&&(value, _, _)| value <= reached)
         {
             self.used.pop_front();
+            self.in_use = self.in_use.saturating_sub(end.saturating_sub(start));
         }
         if self.used.is_empty() {
             self.head = 0;
+            self.in_use = 0;
         }
     }
 
@@ -480,6 +512,10 @@ impl Copies for VkCopies {
         BUDGET
     }
 
+    fn ring_stats(&self) -> RingStats {
+        self.ring.stats()
+    }
+
     fn reserve_direct(
         &mut self,
         want: usize,
@@ -598,5 +634,10 @@ mod tests {
         ring.taken(3, 0, 512);
         assert_eq!(ring.room_up_to(400, 128), Some((512, 256)));
         assert_eq!(ring.room_up_to(400, 300), None);
+        let st = ring.stats();
+        assert_eq!(st.capacity, 1024);
+        assert_eq!(st.wraps, 1);
+        assert_eq!(st.high_water, 968);
+        assert_eq!(st.in_use, 712);
     }
 }

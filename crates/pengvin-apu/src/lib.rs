@@ -21,8 +21,36 @@ pub use memory::{MemoryBudget, MemoryCoordinator, MemoryDecision, PressureLevel}
 pub use profile::{ApuGeneration, HardwareProfile, Platform, ProfileMode};
 pub use telemetry::{MemorySnapshot, PowerTelemetry, TelemetrySnapshot, WorkloadState};
 
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+static DECODED_LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically adjust live populated decoded payload bytes (`DecodedShard::payload_bytes`).
+/// Using a single atomic add/sub prevents stale-overwrite races between concurrent shards,
+/// and excludes unfaulted chunk capacity, `HashMap`, keys, and allocator overhead.
+pub fn add_decoded_payload_live(bytes: u64) {
+    if bytes != 0 {
+        DECODED_LIVE_BYTES.fetch_add(bytes, AtomicOrdering::Release);
+    }
+}
+
+/// Atomically subtract reclaimed populated decoded payload bytes (saturating at 0).
+pub fn sub_decoded_payload_live(bytes: u64) {
+    if bytes != 0 {
+        let _ = DECODED_LIVE_BYTES.fetch_update(
+            AtomicOrdering::Release,
+            AtomicOrdering::Acquire,
+            |cur| Some(cur.saturating_sub(bytes)),
+        );
+    }
+}
+
+/// Read live populated decoded payload bytes published by `dstorage/blocks.rs`.
+pub fn decoded_chunk_storage_live_bytes() -> u64 {
+    DECODED_LIVE_BYTES.load(AtomicOrdering::Acquire)
+}
 
 /// Explicit hardware detection state (replaces an ambiguous `bool` that could silently lock `false`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
