@@ -82,10 +82,14 @@ jobs:
       - name: Run pengvin-apu unit tests
         run: cargo test -p pengvin-apu
 
-      - name: Run pure-software core unit tests (dstorage blocks & feed ring)
-        run: |
-          cargo test -p pengvin-hle --lib modules::dstorage::blocks::tests
-          cargo test -p pengvin-vk --lib vk::feed::card::tests
+      - name: Run pure-software core unit tests (dstorage blocks)
+        run: cargo test -p pengvin-hle --lib modules::dstorage::blocks::tests
+
+      - name: Run pure-software feed ring unit tests (Linux)
+        # Upstream WingVIn v0.1.19 has pre-existing Linux-only #[cfg(test)] code in pengvin-vk
+        # (vk/feed/watch.rs:362 mem::ram(len, ..), vk/provider.rs:2071..2444 .as_raw_fd()).
+        if: runner.os == 'Linux'
+        run: cargo test -p pengvin-vk --lib vk::feed::card::tests
 
       - name: Check modified core engine crates
         run: |
