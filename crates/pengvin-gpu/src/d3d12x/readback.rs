@@ -1047,12 +1047,14 @@ fn copy_linear_rows(src: &[u8], dst: &mut [u8], layout: ConsoleLinearLayout) {
     if row_bytes == pitch {
         let total = height * pitch;
         dst[..total].copy_from_slice(&src[..total]);
+        pengvin_apu::record_readback_linear((height * row_bytes) as u64);
         return;
     }
     for y in 0..height {
         let off = y * pitch;
         dst[off..off + row_bytes].copy_from_slice(&src[off..off + row_bytes]);
     }
+    pengvin_apu::record_readback_linear((height * row_bytes) as u64);
 }
 
 fn write_to_title_ram(va: u64, layout: ConsoleLinearLayout, src: &[u8]) -> bool {

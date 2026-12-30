@@ -78,6 +78,67 @@ pub fn decoded_allocated_live_bytes() -> u64 {
     DECODED_ALLOCATED_LIVE_BYTES.load(AtomicOrdering::Acquire)
 }
 
+// Lock-free opt-in telemetry counters (zero work when `POCKETVIN_DIAGNOSTICS=0`).
+static PAGER_COPY_FENCED_BYTES: AtomicU64 = AtomicU64::new(0);
+static PAGER_PLACE_CALLS: AtomicU64 = AtomicU64::new(0);
+static PAGER_UNBIND_CALLS: AtomicU64 = AtomicU64::new(0);
+static READBACK_LINEAR_BYTES: AtomicU64 = AtomicU64::new(0);
+static RESIDENCY_SETTLE_NS: AtomicU64 = AtomicU64::new(0);
+static RESIDENCY_SETTLE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Cumulative lock-free counters for pager, readback, and `settle_residency()` timing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExtraDiagStats {
+    pub pager_copy_fenced_bytes: u64,
+    pub pager_place_calls: u64,
+    pub pager_unbind_calls: u64,
+    pub readback_linear_bytes: u64,
+    pub residency_settle_ns: u64,
+    pub residency_settle_calls: u64,
+}
+
+pub fn record_pager_copy_fenced(bytes: u64) {
+    if diagnostics_enabled() && bytes != 0 {
+        PAGER_COPY_FENCED_BYTES.fetch_add(bytes, AtomicOrdering::Relaxed);
+    }
+}
+
+pub fn record_pager_place() {
+    if diagnostics_enabled() {
+        PAGER_PLACE_CALLS.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+}
+
+pub fn record_pager_unbind() {
+    if diagnostics_enabled() {
+        PAGER_UNBIND_CALLS.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+}
+
+pub fn record_readback_linear(bytes: u64) {
+    if diagnostics_enabled() && bytes != 0 {
+        READBACK_LINEAR_BYTES.fetch_add(bytes, AtomicOrdering::Relaxed);
+    }
+}
+
+pub fn record_residency_settle_ns(ns: u64) {
+    if diagnostics_enabled() {
+        RESIDENCY_SETTLE_NS.fetch_add(ns, AtomicOrdering::Relaxed);
+        RESIDENCY_SETTLE_CALLS.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+}
+
+pub fn extra_diag_stats() -> ExtraDiagStats {
+    ExtraDiagStats {
+        pager_copy_fenced_bytes: PAGER_COPY_FENCED_BYTES.load(AtomicOrdering::Relaxed),
+        pager_place_calls: PAGER_PLACE_CALLS.load(AtomicOrdering::Relaxed),
+        pager_unbind_calls: PAGER_UNBIND_CALLS.load(AtomicOrdering::Relaxed),
+        readback_linear_bytes: READBACK_LINEAR_BYTES.load(AtomicOrdering::Relaxed),
+        residency_settle_ns: RESIDENCY_SETTLE_NS.load(AtomicOrdering::Relaxed),
+        residency_settle_calls: RESIDENCY_SETTLE_CALLS.load(AtomicOrdering::Relaxed),
+    }
+}
+
 /// Explicit hardware detection state (replaces an ambiguous `bool` that could silently lock `false`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetectionState {

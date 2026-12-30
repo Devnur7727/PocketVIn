@@ -1223,8 +1223,10 @@ fn let_go(b: usize, restored: bool) -> (Unbound, Option<Retired>) {
         return (Unbound::NotBound, None);
     };
     if restored {
+        pengvin_apu::record_pager_unbind();
         (Unbound::Restored, Some(Retired(g, upto)))
     } else {
+        pengvin_apu::record_pager_unbind();
         tracing::error!(
             b = format_args!("{b:#x}"),
             "pager vram: the card could not be given the RAM back under a block; its card memory is kept out of use"
@@ -1262,6 +1264,7 @@ unsafe fn copy_fenced(from: usize, to: usize, len: usize) {
     }
     // SAFETY: a store fence has no precondition (x86_64 always has SSE).
     unsafe { std::arch::x86_64::_mm_sfence() };
+    pengvin_apu::record_pager_copy_fenced(len as u64);
 }
 
 /// The title placed the chunk at window-A `[a, a + len)`, whose window-B twin starts at `b`: the
@@ -1274,6 +1277,7 @@ unsafe fn copy_fenced(from: usize, to: usize, len: usize) {
 /// # Safety
 /// `[a, a + len)` is the live chunk, readable until a release [`cancel`]s it.
 pub unsafe fn place(a: usize, b: usize, len: usize) -> Placed {
+    pengvin_apu::record_pager_place();
     // A CPU-only range is in no page table of the card's: an identity buffer over it reads nothing.
     let source = |at: usize, len: usize| {
         if crate::um::cpu_only_touches(at, len) || crate::um::waits_later(at, len) {

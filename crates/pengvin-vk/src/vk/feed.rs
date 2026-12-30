@@ -717,6 +717,7 @@ pub(crate) fn tell(when: &str) {
 struct FeedDiag {
     since: Option<Instant>,
     last_coord: pengvin_apu::CoordinatorStats,
+    last_extra: pengvin_apu::ExtraDiagStats,
     flushes: u64,
     planned_work_pages: u64,
     handled_pages: u64,
@@ -783,12 +784,20 @@ fn diag_record(
     if elapsed >= Duration::from_secs(5) {
         let coord = pengvin_apu::coordinator_stats();
         let prev = d.last_coord;
+        let extra = pengvin_apu::extra_diag_stats();
+        let prev_ex = d.last_extra;
         let transitions_5s = coord.pressure_transitions.saturating_sub(prev.pressure_transitions);
         let trim_requests_5s = coord.trim_requests.saturating_sub(prev.trim_requests);
         let high_pressure_ms_5s = coord.high_pressure_ms.saturating_sub(prev.high_pressure_ms);
         let decoded_reclaimed_5s = coord
             .decoded_chunk_storage_reclaimed_bytes
             .saturating_sub(prev.decoded_chunk_storage_reclaimed_bytes);
+        let pager_copy_fenced_5s = extra.pager_copy_fenced_bytes.saturating_sub(prev_ex.pager_copy_fenced_bytes);
+        let pager_places_5s = extra.pager_place_calls.saturating_sub(prev_ex.pager_place_calls);
+        let pager_unbinds_5s = extra.pager_unbind_calls.saturating_sub(prev_ex.pager_unbind_calls);
+        let readback_linear_5s = extra.readback_linear_bytes.saturating_sub(prev_ex.readback_linear_bytes);
+        let settle_ns_5s = extra.residency_settle_ns.saturating_sub(prev_ex.residency_settle_ns);
+        let settle_calls_5s = extra.residency_settle_calls.saturating_sub(prev_ex.residency_settle_calls);
         tracing::info!(
             window_ms = elapsed.as_millis() as u64,
             flushes = d.flushes,
@@ -822,11 +831,18 @@ fn diag_record(
             decoded_chunk_storage_retained_mib = coord.decoded_chunk_storage_retained_bytes >> 20,
             decoded_payload_live_mib = pengvin_apu::decoded_chunk_storage_live_bytes() >> 20,
             decoded_allocated_live_mib = pengvin_apu::decoded_allocated_live_bytes() >> 20,
+            pager_copy_fenced_mib_5s = pager_copy_fenced_5s >> 20,
+            pager_places_5s = pager_places_5s,
+            pager_unbinds_5s = pager_unbinds_5s,
+            readback_linear_mib_5s = readback_linear_5s >> 20,
+            residency_settle_calls_5s = settle_calls_5s,
+            residency_settle_ms_5s = format_args!("{:.2}", settle_ns_5s as f64 / 1e6),
             "pocketvin feed + coordinator diagnostics (5s interval + cumulative totals)"
         );
         *d = FeedDiag {
             since: Some(now),
             last_coord: coord,
+            last_extra: extra,
             ..FeedDiag::default()
         };
     }

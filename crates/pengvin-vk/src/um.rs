@@ -5226,6 +5226,15 @@ impl Um {
     }
 
     fn settle_residency(&self, mirror: &mut Mirror, load: &mut Load, pace: &Pace) -> Option<Moves> {
+        struct SettleTimer(Option<std::time::Instant>);
+        impl Drop for SettleTimer {
+            fn drop(&mut self) {
+                if let Some(t) = self.0 {
+                    pengvin_apu::record_residency_settle_ns(t.elapsed().as_nanos() as u64);
+                }
+            }
+        }
+        let _settle_timer = SettleTimer(pengvin_apu::diagnostics_enabled().then(std::time::Instant::now));
         self.noted_use(mirror);
         crate::residency::note_strays(nvk::stray_bytes());
         let snapshot = &mut mirror.snapshot;
