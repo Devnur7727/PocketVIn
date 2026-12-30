@@ -15,15 +15,14 @@
 | `upstream` | `https://seed.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho.git` |
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Active branch | `handheld/core-engine` |
-| `HEAD` | `19a3b4d81195245b7d2fd2285bb7a8a43d4c2319` |
-| `origin/handheld/core-engine` | `19a3b4d81195245b7d2fd2285bb7a8a43d4c2319` |
-| Commits ahead of `main` | **27** (`46 files changed, 2675 insertions(+), 89 deletions(-)`) |
+| `HEAD` | `b8d9aad6e1387a0fc60d08528b5c42995eb54f65` *(prior to pending review-fix commit)* |
+| `origin/handheld/core-engine` | `b8d9aad6e1387a0fc60d08528b5c42995eb54f65` |
+| Commits ahead of `main` | **30** (at `b8d9aad`) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
-| Untracked local files | `docs/ROADMAP.md` (plus this `docs/BASELINE.md`) |
 
 ---
 
-## 2. Commit Summary Since Base (`main..HEAD`, 27 Commits)
+## 2. Commit Summary Since Base (`main..b8d9aad`, 30 Commits)
 
 | # | SHA | Category | Summary of Change |
 | --- | --- | --- | --- |
@@ -54,6 +53,9 @@
 | 25 | `520953e` | ci | Added compile-only `glslangValidator -V --target-env vulkan1.3` validation of candidate `GFX11` shaders on Linux and Windows |
 | 26 | `46c9fa9` | feat | Added `DECODED_NONEMPTY` + `should_trim_decoded_for_coordinator()` in `dstorage/blocks.rs` / `dstorage.rs` (opt-in under `POCKETVIN_UMA_COORDINATOR=1`) |
 | 27 | `19a3b4d` | docs | Added `POCKETVIN_DIAGNOSTICS=1` to baseline/bundle commands in `HANDHELD_BENCHMARK_GUIDE.md` |
+| 28 | `4112089` | fix/feat | Replaced `DECODED_NONEMPTY` with atomic `DECODED_CHUNKS` + live payload counter, added `RingStats` & direct/host/wait counters, wired `vram_low()` inputs, expanded CI tests |
+| 29 | `ac13357` | docs | Added `ROADMAP.md`, `BASELINE.md`, `BYTE_TRAVEL_AUDIT.md`, `M2–M16` reports, `CONFIGURATION.md` |
+| 30 | `b8d9aad` | ci | Scoped `pengvin-vk` `card::tests` to Linux only (upstream WingVIn v0.1.19 Windows `#[cfg(test)]` bug) while keeping `dstorage blocks::tests` on both OSes |
 
 ---
 
@@ -77,6 +79,8 @@ Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workf
 
 | Run ID | SHA | Status | Conclusion | Created (UTC) |
 | --- | --- | --- | --- | --- |
+| `52695593069` | `b8d9aad` | `completed` | `success` | `2026-12-30T06:33:29Z` *(double green: Linux includes `card::tests`)* |
+| `52694508832` | `ac13357` | `completed` | `failure` | `2026-12-30T06:25:33Z` *(Linux passed; Windows hit upstream `pengvin-vk` `#[cfg(test)]` bug)* |
 | `52680347730` | `19a3b4d` | `completed` | `success` | `2026-12-30T04:37:24Z` |
 | `52621783176` | `9538a8e` | `completed` | `success` | `2026-12-29T21:53:15Z` |
 | `52618953287` | `66a040d` | `completed` | `success` | `2026-12-29T21:36:12Z` |

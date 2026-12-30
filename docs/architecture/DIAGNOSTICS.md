@@ -63,12 +63,14 @@ Emitted from `crates/pengvin-vk/src/vk/feed.rs` (`diag_record()`).
 | --- | --- | --- | --- | --- |
 | `pressure` | enum | gauge | `CoordinatorStats::pressure` (`Normal`/`Elevated`/`High`/`Critical`) | Does not imply the coordinator is actively enforcing policy unless `POCKETVIN_UMA_COORDINATOR=1`. |
 | `decoded_chunk_storage_retained_mib` | MiB (`>> 20`) | gauge | `CoordinatorStats::decoded_chunk_storage_retained_bytes >> 20` | Snapshot from the **most recent `trim_decoded()` pass**, not a live continuous cache size. Counts `chunks.len() * chunk_bytes` only — excludes `HashMap`, keys, and allocator overhead. |
+| `decoded_payload_live_mib` | MiB (`>> 20`) | gauge | `pengvin_apu::decoded_chunk_storage_live_bytes() >> 20` | Live populated `DecodedShard::payload_bytes` (`Vec::len()`). Useful for content stats; can underestimate reclaimable chunk capacity. |
+| `decoded_allocated_live_mib` | MiB (`>> 20`) | gauge | `pengvin_apu::decoded_allocated_live_bytes() >> 20` | Live reserved `DecodedShard::allocated_bytes` (`Vec::capacity()`). Upper bound on reclaimable chunk backing; fed into `residency.rs::vram_low()`. Excludes `HashMap`, keys, and allocator metadata. |
 
 ---
 
 ## Known Sampling & Accounting Limitations
 
-1. **Snapshot inputs in `residency.rs::vram_low()`:** Populates `physical_total`, `host_available`, `process_limit_remaining` (`pengvin_linux::mem::before_limit()` — Linux cgroup v2 remaining limit; Windows stub always returns `None`), `gpu_heap_budget`, `gpu_heap_usage`, and `streaming_cache_bytes` (live populated `DecodedShard::payload_bytes` adjusted via a single atomic add/sub in `pengvin-apu`, excluding unfaulted chunk capacity, `HashMap`, keys, and allocator overhead). `shader_cache_bytes` remains `0` (`Default`).
+1. **Snapshot inputs in `residency.rs::vram_low()`:** Populates `physical_total`, `host_available`, `process_limit_remaining` (`pengvin_linux::mem::before_limit()` — Linux cgroup v2 remaining limit; Windows stub always returns `None`), `gpu_heap_budget`, `gpu_heap_usage`, and `streaming_cache_bytes` (live allocated chunk capacity `decoded_allocated_live_bytes()`, upper bound on reclaimable chunk backing — excludes `HashMap`, keys, and allocator metadata). `shader_cache_bytes` remains `0` (`Default`).
 2. **`ProfileMode::Off` vs tight memory:** In `pengvin-apu/src/memory.rs::MemoryCoordinator::evaluate()`, `raw` pressure classification still runs when `profile.is_tight_memory()` is true (e.g., 16 GB devices) even under `ProfileMode::Off`. This does not alter runtime behavior unless `POCKETVIN_UMA_COORDINATOR=1` is set.
 3. **MiB truncation in logs:** Fields ending in `_mib` use `bytes >> 20`. Internally, `CoordinatorStats` retains exact `u64` byte counts.
 4. **Driver-side vs Rust-side shadow tracking:** `changed_shadow_entries` and `zero_shadow_entries` observe Rust-side `feed/` shadow tracking only. Enabling `POCKETVIN_NO_SHADOW=1` changes the Mesa flag (`no_smem`) without removing Rust-side shadow tracking.

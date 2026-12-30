@@ -12,14 +12,14 @@ Full live field definitions live in [architecture/DIAGNOSTICS.md](architecture/D
 | --- | --- | --- |
 | CPU-dirtied bytes & dirty-range size histogram | **Missing** | `dirty.rs` / `feed.rs` only emit `planned_work_pages` (page count) |
 | Feed bytes selected / staged / copied / skipped | **Partial** | `handled_pages`, `compared_pages`, `whole_pages`, `bytes_copied`, `copies_sent` emitted every ≥5 s (`feed.rs`) |
-| Direct-fed vs fallback (`Upload::Host`) ratio | **Missing** | No counter distinguishing `Upload::Ring` vs `Upload::Host` |
+| Direct-fed vs fallback (`Upload::Host`) ratio | **Implemented (`4112089`)** | `direct_batches_5s`, `host_batches_5s` emitted every ≥5 s (`feed.rs`) |
 | Zero-filled bytes (`vkCmdFillBuffer`) | **Partial** | `zero_shadow_entries` counts entries, not `vkCmdFillBuffer` byte total |
-| Staging-ring occupancy / HWM / wraps / waits | **Missing** | `card.rs::Ring` does not export high-water mark, wraps, or `SendResult::Wait` count |
+| Staging-ring occupancy / HWM / wraps / waits | **Implemented (`4112089`)** | `ring_hwm_mib`, `ring_in_use_mib`, `ring_wraps_total`, `wait_results_5s` (`card.rs::RingStats` + `WAIT_RESULTS` atomic; measures occupancy/reuse, **not** GPU transfer duration) |
 | CPU time (scan / stage / send / shadow keep) | **Implemented** | `scan_ms`, `stage_copy_ms`, `send_ms`, `shadow_keep_ms` (`feed.rs`, opt-in `POCKETVIN_DIAGNOSTICS=1`) |
 | GPU copy / fill execution time | **Missing** | Would require timestamp queries around `card.rs` transfer command buffers |
 | Pager allocation / eviction / migration / waits | **Missing** | `pager_vram.rs` has no unified counter exported to `DIAGNOSTICS.md` |
 | Residency transitions & wait time | **Partial** | `pressure_transitions_*`, `trim_requests_*`, `high_pressure_ms_*` (sampling-based, ≥50 ms) |
-| DirectStorage compressed / decompressed / decoded cache | **Partial** | `PENGVIN_STREAM_TELL=1` prints request stats; `decoded_chunk_storage_{reclaimed,retained}_mib*` tracks **chunk payload only** (last `trim_decoded()` pass, NOT live occupancy or `HashMap`/allocator overhead) |
+| DirectStorage compressed / decompressed / decoded cache | **Partial** | `PENGVIN_STREAM_TELL=1` prints request stats; `decoded_payload_live_mib` tracks live populated `Vec::len()`, `decoded_allocated_live_mib` tracks live `Vec::capacity()` (fed to coordinator), and `decoded_chunk_storage_{reclaimed,retained}_mib*` track last `trim_decoded()` pass (all exclude `HashMap`/allocator metadata) |
 | Readback bytes & wait time | **Missing** | `d3d12x/readback.rs` has no exported diagnostic counter |
 
 **Hard rules preserved:** interval vs cumulative vs gauge clearly separated; costly diagnostics remain opt-in (`POCKETVIN_DIAGNOSTICS=1`); overhead caveat documented; counters alone are not proof of performance.

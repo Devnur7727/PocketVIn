@@ -59,14 +59,17 @@ Verified directly against `crates/pengvin-gpu/src/d3d12x/native/registry.rs`, `p
 
 ## 3. Environment Switches Added in `PocketVIn`
 
-| Variable | Default | Purpose |
+> **Canonical reference:** see [CONFIGURATION.md](CONFIGURATION.md). Under default `POCKETVIN_PROFILE=auto`, **all** experimental tuning switches remain **OFF** (upstream WingVIn v0.1.19 baseline).
+
+| Variable | Default (`auto`) | Purpose |
 | --- | --- | --- |
 | `POCKETVIN_PROFILE` | `auto` | `auto` \| `deck` \| `z1e` \| `off` |
-| `POCKETVIN_APU_UNIFIED_POOLS` | `on` (APUs) | Compact `16 MiB` unified pool / `32–64 MiB` spare policy (`host.rs`) |
-| `POCKETVIN_SMALL_BLOCK_RESERVE` | `on` (APUs) | 8 spare blocks instead of 32 (`pager_vram.rs`) + slim reserve (`residency.rs`) |
-| `POCKETVIN_START_HEAPS_ON_DEMAND` | `on` (APUs) | Commit start heaps in 2 MiB pieces on demand (`start_heaps.rs`) |
-| `POCKETVIN_NO_SHADOW` | `off` (opt-in) | Force `VK_UNIFIED_MEMORY_BIND_NO_SHADOW_BIT_PENGVIN` (`provider.rs`) |
-| `POCKETVIN_HOST_CACHED_SPILL` | `off` (opt-in) | Prefer `HOST_CACHED` over write-combined spill memory (`host.rs`) |
+| `POCKETVIN_APU_UNIFIED_POOLS` | `off` (`on` under `deck`/`z1e`) | Compact `16 MiB` unified pool / `32–64 MiB` spare policy (`host.rs`) |
+| `POCKETVIN_SMALL_BLOCK_RESERVE` | `off` (`on` under `deck`/`z1e`) | 8 spare blocks instead of 32 (`pager_vram.rs`) |
+| `POCKETVIN_SLIM_RESERVE` | `off` (`on` under `deck`/`z1e`) | Slim card reserve on `< 15 GiB` (`residency.rs`) |
+| `POCKETVIN_START_HEAPS_ON_DEMAND` | `off` (`on` under `deck`/`z1e`) | Commit start heaps in 2 MiB pieces on demand (`start_heaps.rs`) |
+| `POCKETVIN_NO_SHADOW` | `off` (always opt-in) | Force Mesa `VK_UNIFIED_MEMORY_BIND_NO_SHADOW_BIT_PENGVIN` (`provider.rs`; does **not** disable Rust `feed/` shadows) |
+| `POCKETVIN_HOST_CACHED_SPILL` | `off` (always opt-in) | Prefer `HOST_CACHED` over write-combined spill memory (`host.rs`) |
 | `POCKETVIN_PRESENT_BESIDE` | driver default | Override `PRESENT_BESIDE` for A/B testing on AMD (`sender.rs`) |
-| `POCKETVIN_CRITICAL_SPIN_CAP` | `96` (APUs) / `1024` | Lock spin cap before slow wait (`spin_fixes.rs`) |
-| `POCKETVIN_SPIN_TAIL_NS` | `35_000` (APUs) / `150_000` | Frame-pacing busy-spin tail (`pacing.rs`) |
+| `POCKETVIN_CRITICAL_SPIN_CAP` | `1024` (`96` under `deck`/`z1e` spin tuning) | Lock spin cap before slow wait (`spin_fixes.rs`) |
+| `POCKETVIN_SPIN_TAIL_NS` | `150_000` (`35_000` under `deck`/`z1e` pacing tuning) | Frame-pacing busy-spin tail (`pacing.rs`) |
