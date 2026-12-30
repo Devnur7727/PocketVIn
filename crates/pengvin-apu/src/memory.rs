@@ -133,7 +133,7 @@ impl MemoryCoordinator {
         snap: &MemorySnapshot,
     ) -> MemoryDecision {
         let budget = Self::compute_budget(profile, snap);
-        let raw = if profile.is_apu(mode) || profile.is_tight_memory() {
+        let raw = if mode != ProfileMode::Off && (profile.is_apu(mode) || profile.is_tight_memory()) {
             Self::classify(profile, &budget)
         } else {
             PressureLevel::Normal

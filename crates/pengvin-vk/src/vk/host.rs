@@ -1024,10 +1024,10 @@ impl MenuFacts {
         if (0x7550..=0x75FF).contains(&device) {
             return Rdna::Rdna4;
         }
-        if (0x7440..=0x74FF).contains(&device) || matches!(device, 0x15BF | 0x1900 | 0x150E | 0x1586 | 0x1114) {
+        if (0x7440..=0x74FF).contains(&device) || matches!(device, 0x15BF | 0x15C8 | 0x1900 | 0x1901 | 0x150E | 0x1586 | 0x1114) {
             return Rdna::Rdna3;
         }
-        if Self::discrete_rdna2(device) || matches!(device, 0x1681 | 0x164E) {
+        if Self::discrete_rdna2(device) || matches!(device, 0x1681 | 0x164E | 0x163F | 0x1435) {
             return Rdna::Rdna2;
         }
         Rdna::None
@@ -2057,6 +2057,30 @@ mod tests {
             title_memory,
             no_arena: None,
             address_mode: None,
+        }
+    }
+
+    #[test]
+    fn handheld_ids_map_to_expected_rdna_generation_without_neural() {
+        let amd = MenuFacts::VENDOR_AMD;
+        let rdna2 = [0x1681, 0x163F, 0x1435];
+        let rdna3 = [0x15BF, 0x15C8, 0x1900, 0x1901, 0x150E, 0x1114];
+        for id in rdna2 {
+            assert!(MenuFacts::handheld(amd, id), "{id:#06x}");
+            assert_eq!(MenuFacts::rdna(id), Rdna::Rdna2, "{id:#06x}");
+            assert!(!MenuFacts::rdna3(amd, id), "{id:#06x}");
+            assert!(!MenuFacts::runs_neural(amd, id), "{id:#06x}");
+        }
+        for id in rdna3 {
+            assert!(MenuFacts::handheld(amd, id), "{id:#06x}");
+            assert_eq!(MenuFacts::rdna(id), Rdna::Rdna3, "{id:#06x}");
+            assert!(MenuFacts::rdna3(amd, id), "{id:#06x}");
+            assert!(!MenuFacts::runs_neural(amd, id), "{id:#06x}");
+        }
+        for vendor in [0x10DE, 0x8086] {
+            assert!(!MenuFacts::handheld(vendor, 0x15BF));
+            assert!(!MenuFacts::rdna3(vendor, 0x15BF));
+            assert!(!MenuFacts::runs_neural(vendor, 0x15BF));
         }
     }
 

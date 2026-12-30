@@ -15,14 +15,14 @@
 | `upstream` | `https://seed.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho.git` |
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Active branch | `handheld/core-engine` |
-| `HEAD` | `b7b9ed9024c5394e685601e409613b6fbeac7df0` |
-| `origin/handheld/core-engine` | `b7b9ed9024c5394e685601e409613b6fbeac7df0` |
-| Commits ahead of `main` | **32** (at `b7b9ed9`) |
+| `HEAD` (prior to this batch) | `2ef332a` |
+| `origin/handheld/core-engine` (prior to this batch) | `2ef332a` |
+| Commits ahead of `main` | **34** (at `2ef332a`) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
 
-## 2. Commit Summary Since Base (`main..b7b9ed9`, 32 Commits)
+## 2. Commit Summary Since Base (`main..2ef332a`, 34 Commits)
 
 | # | SHA | Category | Summary of Change |
 | --- | --- | --- | --- |
@@ -58,6 +58,8 @@
 | 30 | `b8d9aad` | ci | Scoped `pengvin-vk` `card::tests` to Linux only (upstream WingVIn v0.1.19 Windows `#[cfg(test)]` bug) while keeping `dstorage blocks::tests` on both OSes |
 | 31 | `c6d0973` | feat/test | Tracked decoded `allocated_bytes` (`Vec::capacity()`) separately from `payload_bytes`, fed `decoded_allocated_live_bytes()` to `residency.rs::vram_low()`, added multi-threaded `concurrent_insert_and_trim_keep_counters_exact` test |
 | 32 | `b7b9ed9` | docs | Synced `BASELINE.md`, `ROADMAP_STATUS.md`, milestone audits, `DIAGNOSTICS.md`, and `RDNA3_AND_DRIVER_AUDIT.md` default-flag table |
+| 33 | `9ad4573` | feat | Added lock-free opt-in `ExtraDiagStats` (`pager_copy_fenced_mib_5s`, `pager_places_5s`, `pager_unbinds_5s`, `readback_linear_mib_5s`, `residency_settle_{calls,ms}_5s`) |
+| 34 | `2ef332a` | docs | Synced baseline to `b7b9ed9` and documented `ExtraDiagStats` telemetry fields |
 
 ---
 
@@ -131,11 +133,10 @@ Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workf
 
 ---
 
-## 5. Graphics-Quality Integrity Check (`main..HEAD`)
+## 5. Graphics-Quality Integrity Check
 
-- **Keyword scan** across `git diff main..HEAD -- crates/ apps/ patches/` for `resolution|lod|mip|aniso|filter|fxaa|taa|fsr|dlss|preset|quality|graphics_settings|shadow_res|foliage_density|draw_dist|texture_size`: **no matches**.
-- **Quality-sensitive path check** across `git diff --name-only main..HEAD`: **zero** edits to `.comp`, `.mesh`, `.frag`, `.glsl`, `patches/`, `graphics_settings`, `mips/`, `native/registry.rs`, or texture code (only doc file `docs/architecture/GPU_SHADERS_AND_REPLAY.md`).
-- **Conclusion:** Zero graphics-quality reductions introduced on `handheld/core-engine`.
+- **Core-engine policies (`POCKETVIN_*`):** **zero** graphics-quality reductions introduced on `handheld/core-engine`; default `POCKETVIN_PROFILE=auto` remains OFF / baseline WingVIn v0.1.19 behavior.
+- **Explicit user-selectable preset:** `Preset::HandheldLow` (`graphics.preset = "handheld_low"`) was added by explicit user request as a manual opt-in preset below `Handheld`. It is never selected automatically (`default_preset()` is unchanged).
 
 ---
 

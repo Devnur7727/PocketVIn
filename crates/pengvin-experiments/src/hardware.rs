@@ -105,10 +105,10 @@ pub fn detect(gpu: Option<[u32; 2]>, mesa: Option<pengvin_core::mesa::Driver>) -
     let architecture = if vendor == Vendor::Amd {
         match device {
             0x7550..=0x75ff => Some(Architecture::Rdna4),
-            0x7440..=0x74ff | 0x15bf | 0x1900 | 0x150e | 0x1586 | 0x1114 => {
+            0x7440..=0x74ff | 0x15bf | 0x15c8 | 0x1900 | 0x1901 | 0x150e | 0x1586 | 0x1114 => {
                 Some(Architecture::Rdna3)
             }
-            0x73a0..=0x743f | 0x1681 | 0x164e => Some(Architecture::Rdna2),
+            0x73a0..=0x743f | 0x1681 | 0x164e | 0x163f | 0x1435 => Some(Architecture::Rdna2),
             _ => None,
         }
     } else if vendor == Vendor::Nvidia {

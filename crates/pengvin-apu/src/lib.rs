@@ -614,6 +614,32 @@ mod tests {
     }
 
     #[test]
+    fn profile_mode_off_stays_normal_on_tight_16gb_memory() {
+        let tight = MemorySnapshot {
+            physical_total: 16 * GIB,
+            host_available: 64 * MIB,
+            gpu_heap_budget: Some(2 * GIB),
+            gpu_heap_usage: Some(1984 * MIB),
+            ..Default::default()
+        };
+        let mut coord = MemoryCoordinator::new(1, 1);
+        assert_eq!(
+            coord.evaluate(&deck_16gb(), ProfileMode::Off, &tight).pressure,
+            PressureLevel::Normal
+        );
+        let pc_16gb = HardwareProfile {
+            unified_memory: false,
+            total_ram_bytes: 16 * GIB,
+            ..desktop_32gb()
+        };
+        assert_eq!(
+            coord.evaluate(&pc_16gb, ProfileMode::Off, &tight).pressure,
+            PressureLevel::Normal
+        );
+        assert!(coord.evaluate(&pc_16gb, ProfileMode::Auto, &tight).pressure >= PressureLevel::High);
+    }
+
+    #[test]
     fn runtime_caches_single_decision_per_interval() {
         let snap = MemorySnapshot {
             physical_total: 16 * GIB,
