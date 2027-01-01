@@ -1,7 +1,6 @@
 # PocketVIn Baseline & Repository Integrity Report (Milestone 0)
 
-> Generated read-only on `2026-12-30` against branch `handheld/core-engine`.
-> **No code changes, no commits, and no pushes** were made during Milestone 0.
+> Updated `2027-01-01` against branch `handheld/core-engine`.
 > Every claim below is tied directly to an exact git command, source file, or GitHub Actions CI run.
 
 ---
@@ -16,14 +15,14 @@
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Upstream sync | **WingVIn `v0.1.22`** (`a26a45f3ec0cf0886e57bbae1ba4ed9b887c51e5`, core applied via `git apply --3way` excluding `README.md`, `Cargo.toml`/`Cargo.lock` `vise` member, and `mods/vise/` sources; 589-byte `mods/vise/icon.svg` kept for `mod_builds.rs:180`; auto-updater endpoints cleared) |
 | Active branch | `handheld/core-engine` |
-| `HEAD` (pushed next) | `9e0299f` + opt-in `rt_collector` prefetch commit *(47 commits ahead of `main`)* |
-| `origin/handheld/core-engine` (prior to push) | `9e0299f` |
-| Commits ahead of `main` | **47** after pushing opt-in `rt_collector` prefetch (`9e0299f` CI [`53160353809`](https://github.com/Devnur7727/PocketVIn/actions/runs/53160353809) **double green**) |
+| `HEAD` (`origin/handheld/core-engine`) | `305fa4e` *(follow-up commit adds `native::hash()` warmup-cache fix, `PSO_CACHE_LIFECYCLE_AUDIT.md`, `cargo check -p pengvin` CI, and doc sync)* |
+| `origin/handheld/core-engine` | `305fa4e` |
+| Commits ahead of `main` | **47** ahead, **0** behind at `305fa4e` (CI [`53162003935`](https://github.com/Devnur7727/PocketVIn/actions/runs/53162003935) **double green**) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
 
-## 2. Commit Summary Since Base (`main..2ef332a`, 34 Commits)
+## 2. Commit Summary Since Base (`main..305fa4e`, 47 Commits)
 
 | # | SHA | Category | Summary of Change |
 | --- | --- | --- | --- |
@@ -73,7 +72,8 @@
 | 44 | `6f4a75b` | feat | Ported opt-in `title_opt.rs` `div4` + AVX2 sparse scan (`extern "win64"`) and added `title_opt::tests` to CI (`53156670801` double green) |
 | 45 | `ae6f2a3` | feat | Ported opt-in 44-site `[gfxContext+0x12198]` CAS → `LOCK ADD`/`LOCK XADD` patch + self-contained `mod x86` interior-target verifier |
 | 46 | `9e0299f` | feat | Ported opt-in `+0xb5a5d0` per-thread content-keyed PSO L1 cache + `+0x2482c70` entry teardown generation hook (`extern "win64"`; CI `53160353809` double green) |
-| 47 | *(next)* | feat | Ported opt-in `+0x3262703` bounded 4-record RT collector `prefetcht0` lookahead (skipped overlapping `priority_scan` and non-bit-exact `fast_tanf`) |
+| 47 | `305fa4e` | feat | Ported opt-in `+0x3262703` bounded 4-record RT collector `prefetcht0` lookahead (skipped overlapping `priority_scan` and non-bit-exact `fast_tanf`; CI `53162003935` double green) |
+| 48 | *(next)* | fix/docs | Fixed `native::hash()` so default PocketVIn shares WingVIn `v0.1.22` warmup stamp; added `docs/architecture/PSO_CACHE_LIFECYCLE_AUDIT.md` and synced baseline (`cargo check -p pengvin` workflow edit staged locally pending `workflow` scope) |
 
 ---
 
@@ -81,22 +81,20 @@
 
 Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workflows/pocketvin-check.yml)
 
-- **Triggers:** push to `handheld/core-engine` matching `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/{pengvin-apu,pengvin-linux,pengvin-game,pengvin-vk,pengvin-gpu,pengvin-hle}/**`, `.github/workflows/pocketvin-check.yml`, or `workflow_dispatch`.
-- **Note:** `docs/**`, `apps/**`, `crates/pengvin-core/**`, `crates/pengvin-loader/**`, `crates/pengvin-win32/**`, `crates/pengvin-shader/**`, and `patches/**` do **not** currently trigger CI or get checked by `cargo check`.
+- **Triggers (live on GitHub):** push to `handheld/core-engine` matching `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/{pengvin-apu,pengvin-linux,pengvin-game,pengvin-vk,pengvin-gpu,pengvin-hle}/**`, `.github/workflows/pocketvin-check.yml`, or `workflow_dispatch`.
+- **Note:** `apps/pengvin/**`, `crates/pengvin-core/**`, `crates/pengvin-loader/**`, `docs/**`, `crates/pengvin-win32/**`, `crates/pengvin-shader/**`, and `patches/**` are **not** yet covered on GitHub. A local edit to `.github/workflows/pocketvin-check.yml` adding `apps/pengvin/**`, `pengvin-core`, `pengvin-loader`, `d3d12x::native::hash_tests`, and `cargo check -p pengvin` is ready to push once `workflow` OAuth scope is granted.
 - **Matrix:** `ubuntu-latest` (`Linux (Steam Deck path)`) and `windows-latest` (`Windows (ROG Ally Z1E path)`).
 - **Environment:** `RUSTFLAGS="-C target-cpu=x86-64-v3"`, Rust `1.100.1`, cache key `pocketvin-v2-${{ runner.os }}`.
-- **Steps executed:**
-  1. `cargo test -p pengvin-apu`
+- **Steps currently executed on GitHub:**
+  1. `cargo test -p pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, 17 `title_opt::tests`, `card::tests`, and `host::tests`
   2. `cargo check -p pengvin-apu -p pengvin-linux -p pengvin-game -p pengvin-vk -p pengvin-gpu -p pengvin-hle`
-  3. Compile-only `glslangValidator -V --target-env vulkan1.3` check (not registered in `registry.rs`):
-     - `primary_shade.comp` (`-DPENGVIN_GFX11`)
-     - `irradiance_cache_shade_verify.comp` (`-DPENGVIN_GFX11 -DIRRADIANCE_CACHE_SHADE`)
-     - `vehicle.frag` (`-DPENGVIN_GFX11` and `-DPENGVIN_GFX11 -DPENGVIN_QUAD_MASK`)
+  3. Compile-only `glslangValidator -V --target-env vulkan1.3` check for candidate `GFX11` shaders (`primary_shade.comp`, `irradiance_cache_shade_verify.comp`, `vehicle.frag` variants)
 
 ### Recent Verified CI Runs (GitHub Actions API)
 
 | Run ID | SHA | Status | Conclusion | Created (UTC) |
 | --- | --- | --- | --- | --- |
+| `53162003935` | `305fa4e` | `completed` | `success` | `2027-01-01T16:05:11Z` *(double green: Linux + Windows passed `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, all 17 `title_opt::tests` incl. `rt_collector`, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |
 | `53160353809` | `9e0299f` | `completed` | `success` | `2027-01-01T15:51:29Z` *(double green: Linux + Windows passed `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, all 16 `title_opt::tests` incl. 44-site CAS + PSO L1 cache, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |
 | `53156670801` | `6f4a75b` | `completed` | `success` | `2027-01-01T15:19:13Z` *(double green: Linux + Windows passed `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, `title_opt::tests`, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |
 | `53154297261` | `91c4cb4` | `completed` | `success` | `2027-01-01T14:57:38Z` *(double green: includes `pengvin-vk` `card::tests` & `host::tests` on Windows + Linux, `primary_shade_gfx11` build, opt-in `dstorage`/Windows controls)* |
@@ -154,7 +152,7 @@ Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workf
 
 ## 5. Graphics-Quality Integrity Check
 
-- **Core-engine policies (`POCKETVIN_*`):** **zero** graphics-quality reductions introduced on `handheld/core-engine`; default `POCKETVIN_PROFILE=auto` remains OFF / baseline WingVIn v0.1.19 behavior.
+- **Core-engine policies (`POCKETVIN_*`):** **zero** graphics-quality reductions introduced on `handheld/core-engine`; default `POCKETVIN_PROFILE=auto` remains OFF / baseline WingVIn `v0.1.22` behavior.
 - **Explicit user-selectable preset:** `Preset::HandheldLow` (`graphics.preset = "handheld_low"`) was added by explicit user request as a manual opt-in preset below `Handheld`. It is never selected automatically (`default_preset()` is unchanged).
 
 ---

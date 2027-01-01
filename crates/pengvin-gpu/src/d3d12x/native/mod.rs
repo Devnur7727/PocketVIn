@@ -349,12 +349,14 @@ pub(super) fn select_pair(
     )
 }
 
-pub(super) fn hash(automatic: bool) -> Option<blake3::Hash> {
+fn hash_with(automatic: bool, rdna3_native: bool) -> Option<blake3::Hash> {
     if SHADERS.is_empty() {
         return None;
     }
     let mut h = blake3::Hasher::new();
-    for shader in SHADERS.iter().filter(|s| !automatic || s.automatic) {
+    for shader in SHADERS.iter().filter(|s| {
+        (!automatic || s.automatic) && (s.name != "primary_shade_gfx11" || rdna3_native)
+    }) {
         h.update(shader.name.as_bytes());
         h.update(&[0]);
         for variant in shader.variants {
@@ -362,6 +364,24 @@ pub(super) fn hash(automatic: bool) -> Option<blake3::Hash> {
         }
     }
     Some(h.finalize())
+}
+
+pub(super) fn hash(automatic: bool) -> Option<blake3::Hash> {
+    hash_with(automatic, pengvin_apu::rdna3_native_shaders_enabled())
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+
+    #[test]
+    fn primary_shade_gfx11_changes_hash_only_when_enabled() {
+        assert!(SHADERS.iter().any(|s| s.name == "primary_shade_gfx11"));
+        assert_ne!(hash_with(true, false), hash_with(true, true));
+        assert_ne!(hash_with(false, false), hash_with(false, true));
+        assert_eq!(hash(true), hash_with(true, false));
+        assert_eq!(hash(false), hash_with(false, false));
+    }
 }
 
 impl Module {
