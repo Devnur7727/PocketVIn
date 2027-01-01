@@ -16,9 +16,9 @@
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Upstream sync | **WingVIn `v0.1.22`** (`a26a45f3ec0cf0886e57bbae1ba4ed9b887c51e5`, core applied via `git apply --3way` excluding `README.md`, `Cargo.toml`/`Cargo.lock` `vise` member, and `mods/vise/` sources; 589-byte `mods/vise/icon.svg` kept for `mod_builds.rs:180`; auto-updater endpoints cleared) |
 | Active branch | `handheld/core-engine` |
-| `HEAD` (prior to WingVIn 0.1.22 sync) | `9d8c8c9` |
-| `origin/handheld/core-engine` (prior to WingVIn 0.1.22 sync) | `9d8c8c9` |
-| Commits ahead of `main` | **37** (at `9d8c8c9`, CI [`52834587684`](https://github.com/Devnur7727/PocketVIn/actions/runs/52834587684) double green) |
+| `HEAD` (prior to opt-in `dstorage` controls) | `86a20e1` |
+| `origin/handheld/core-engine` (prior to opt-in `dstorage` controls) | `86a20e1` |
+| Commits ahead of `main` | **39** (at `86a20e1`, CI [`53151427499`](https://github.com/Devnur7727/PocketVIn/actions/runs/53151427499) double green) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
@@ -64,6 +64,8 @@
 | 35 | `30c7ac5` | feat | Added explicit user-selectable `Preset::HandheldLow` (`graphics.preset = "handheld_low"`) |
 | 36 | `794fe83` | fix | Added missing handheld RDNA IDs (`0x163F`, `0x1435`, `0x15C8`, `0x1901`), guarded `ProfileMode::Off`, expanded CI tests |
 | 37 | `9d8c8c9` | chore | Synced WingVIn `v0.1.20`–`v0.1.21` (`602a0a2`) with PocketVIn APU hooks intact; CI `52834587684` double green |
+| 38 | `4777e8c` | chore | Synced core WingVIn `v0.1.22` (`a26a45f`) excluding `mods/vise/` sources (kept 589-byte `icon.svg`) |
+| 39 | `86a20e1` | fix | Skipped coordinator memory sampling in `residency.rs::vram_low()` when disabled; CI `53151427499` double green |
 
 ---
 
@@ -87,6 +89,7 @@ Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workf
 
 | Run ID | SHA | Status | Conclusion | Created (UTC) |
 | --- | --- | --- | --- | --- |
+| `53151427499` | `86a20e1` | `completed` | `success` | `2027-01-01T14:33:13Z` *(double green: includes core WingVIn `v0.1.22` sync + `vram_low()` zero-overhead guard)* |
 | `52834587684` | `9d8c8c9` | `completed` | `success` | `2026-12-30` *(double green: includes `v0.1.21` sync, `handheld_low_tests`, `host::tests` on Linux, `ProfileMode::Off` guard)* |
 | `52701202972` | `b7b9ed9` | `completed` | `success` | `2026-12-30T07:14:09Z` *(double green: includes `concurrent_insert_and_trim_keep_counters_exact` on both OSes & `card::tests` on Linux)* |
 | `52695593069` | `b8d9aad` | `completed` | `success` | `2026-12-30T06:33:29Z` *(double green: Linux includes `card::tests`)* |

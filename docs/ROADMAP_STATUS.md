@@ -1,6 +1,6 @@
 # PocketVIn Roadmap Execution Status (`M0–M18`)
 
-> Updated `2027-01-01` on `handheld/core-engine` (synced core **WingVIn v0.1.22** `a26a45f` excluding `mods/vise/` sources on top of `9d8c8c9`, 37 commits ahead of `main`; last double-green CI [`52834587684`](https://github.com/Devnur7727/PocketVIn/actions/runs/52834587684) at `9d8c8c9`).
+> Updated `2027-01-01` on `handheld/core-engine` (at `86a20e1`, 39 commits ahead of `main`, CI [`53151427499`](https://github.com/Devnur7727/PocketVIn/actions/runs/53151427499) double green; adding opt-in `POCKETVIN_DSTORAGE_*` controls and enabling Windows `pengvin-vk` unit tests).
 > No performance gains claimed; no hardware-dependent exit criteria marked done.
 
 | Milestone | Status | Primary Deliverable | Remaining Blocker / Notes |
@@ -11,7 +11,7 @@
 | **M3** — Trustworthy telemetry | **DONE** | [architecture/DIAGNOSTICS.md](architecture/DIAGNOSTICS.md), `card.rs::RingStats`, `feed.rs`, `ExtraDiagStats` | Lock-free `pager_copy_fenced_mib_5s`, `pager_places_5s`, `pager_unbinds_5s`, `readback_linear_mib_5s`, `residency_settle_{calls,ms}_5s` committed in `9ad4573` (GPU timestamp queries remain future work) |
 | **M4** — Resource ownership & UMA model | **DONE (docs)** | [MILESTONE_03_04_TELEMETRY_AND_UMA.md](MILESTONE_03_04_TELEMETRY_AND_UMA.md) | 16/24/32 GB runtime validation blocked on hardware |
 | **M5** — Smart UMA data movement | **PARTIAL** | [MILESTONE_05_UMA_DATA_MOVEMENT.md](MILESTONE_05_UMA_DATA_MOVEMENT.md) | Call-chain proofs complete; A/B perf blocked on hardware |
-| **M6** — DirectStorage & streaming | **PARTIAL** | [MILESTONE_06_07_DSTORAGE_AND_PAGER.md](MILESTONE_06_07_DSTORAGE_AND_PAGER.md) | `DECODED_CHUNKS` race fixed; burst measurements blocked on hardware |
+| **M6** — DirectStorage & streaming | **PARTIAL** | [MILESTONE_06_07_DSTORAGE_AND_PAGER.md](MILESTONE_06_07_DSTORAGE_AND_PAGER.md), opt-in `POCKETVIN_DSTORAGE_*` priority/throttle knobs | `DECODED_CHUNKS` race fixed; opt-in `WORKER_NICE`/`WHILE_DRAWING`/`SIX_CORES`/`FAST_PATIENCE` controls added (stock defaults unchanged; A/B measurements blocked on hardware) |
 | **M7** — GPU pager & residency | **PARTIAL** | [MILESTONE_06_07_DSTORAGE_AND_PAGER.md](MILESTONE_06_07_DSTORAGE_AND_PAGER.md) | Policy audit complete; LPDDR5 placement perf blocked on hardware |
 | **M8** — Global UMA budget | **DONE** | [MILESTONE_08_09_BUDGET_AND_SCHEDULING.md](MILESTONE_08_09_BUDGET_AND_SCHEDULING.md), `residency.rs::vram_low()` | Uses `before_limit()` (Linux cgroup v2; `None` on Windows) + `decoded_allocated_live_bytes()` (`Vec::capacity()` upper bound); `shader_cache_bytes` remains `0` |
 | **M9** — Bandwidth-aware scheduling | **PARTIAL** | [MILESTONE_08_09_BUDGET_AND_SCHEDULING.md](MILESTONE_08_09_BUDGET_AND_SCHEDULING.md) | Hooks exist opt-in; Deck/Ally contention measurements blocked on hardware |
@@ -19,7 +19,7 @@
 | **M11** — Sync & queue efficiency | **PARTIAL** | [MILESTONE_10_11_TEXTURES_AND_SYNC.md](MILESTONE_10_11_TEXTURES_AND_SYNC.md) | Dependency map complete; spin/wait timings blocked on hardware |
 | **M12** — RDNA2/RDNA3 shader coverage | **PARTIAL** | [MILESTONE_12_RDNA_SHADERS.md](MILESTONE_12_RDNA_SHADERS.md) | Matrix & CI compile checks green; RDNA3 rendering + `vehicle.mesh` port pending |
 | **M13** — Benchmark infrastructure | **DONE (docs)** | [HANDHELD_BENCHMARK_GUIDE.md](HANDHELD_BENCHMARK_GUIDE.md), [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md) | Requires tester execution on Deck & Ally |
-| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Runs `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests` (both OSes), and `card::tests` + `host::tests` (Linux only; upstream Windows `#[cfg(test)]` bug) |
+| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Runs `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, `card::tests`, and `host::tests` on **both** Linux and Windows (after `v0.1.22` fixed upstream Windows `#[cfg(test)]` bugs) |
 | **M15** — Deck & Ally hardware validation | **BLOCKED** | — | **Requires physical Steam Deck & ROG Ally Z1 Extreme** |
 | **M16** — Configuration & UX | **DONE** | [CONFIGURATION.md](CONFIGURATION.md) | Includes explicit user-selectable `graphics.preset = "handheld_low"` (`Preset::HandheldLow`; default preset unchanged) |
 | **M17** — Integration & upstream maintenance | **BLOCKED** | — | Awaits M15 hardware data |
