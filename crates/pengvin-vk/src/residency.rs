@@ -84,24 +84,27 @@ impl BudgetSample {
     }
 
     pub fn vram_low(self) -> bool {
-        let decision = if pengvin_apu::should_sample_memory() {
-            Some(pengvin_apu::update_memory_snapshot(pengvin_apu::MemorySnapshot {
-                physical_total: pengvin_linux::mem::total() as u64,
-                host_available: pengvin_linux::mem::available() as u64,
-                process_limit_remaining: pengvin_linux::mem::before_limit(),
-                gpu_heap_budget: (self.vram_total > 0).then_some(self.vram_total),
-                gpu_heap_usage: (self.vram_total > 0).then_some(self.vram_used),
-                // Use allocated chunk capacity (upper bound on reclaimable chunk memory), not populated payload.
-                streaming_cache_bytes: pengvin_apu::decoded_allocated_live_bytes(),
-                ..Default::default()
-            }))
-        } else {
-            pengvin_apu::last_memory_decision()
-        };
-        if pengvin_apu::uma_coordinator_enabled()
-            && decision.is_some_and(|d| d.pressure >= pengvin_apu::PressureLevel::High)
-        {
-            return true;
+        let coord = pengvin_apu::uma_coordinator_enabled();
+        if coord || pengvin_apu::diagnostics_enabled() {
+            let decision = if pengvin_apu::should_sample_memory() {
+                Some(pengvin_apu::update_memory_snapshot(pengvin_apu::MemorySnapshot {
+                    physical_total: pengvin_linux::mem::total() as u64,
+                    host_available: pengvin_linux::mem::available() as u64,
+                    process_limit_remaining: pengvin_linux::mem::before_limit(),
+                    gpu_heap_budget: (self.vram_total > 0).then_some(self.vram_total),
+                    gpu_heap_usage: (self.vram_total > 0).then_some(self.vram_used),
+                    // Use allocated chunk capacity (upper bound on reclaimable chunk memory), not populated payload.
+                    streaming_cache_bytes: pengvin_apu::decoded_allocated_live_bytes(),
+                    ..Default::default()
+                }))
+            } else {
+                pengvin_apu::last_memory_decision()
+            };
+            if coord
+                && decision.is_some_and(|d| d.pressure >= pengvin_apu::PressureLevel::High)
+            {
+                return true;
+            }
         }
         self.card_free(u64::MAX) < reserve(self.vram_total)
     }
