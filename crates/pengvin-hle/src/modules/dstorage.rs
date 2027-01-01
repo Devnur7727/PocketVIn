@@ -571,7 +571,32 @@ const WHILE_DRAWING: usize = 2;
 const SIX_CORES: usize = 4;
 const ON_FOOT: Patience = Patience { first: Duration::from_millis(300), step: Duration::from_millis(500) };
 const DRIVING: Patience = Patience { first: Duration::from_millis(80), step: Duration::from_millis(40) };
+const ON_FOOT_FAST: Patience = Patience { first: Duration::from_millis(80), step: Duration::from_millis(100) };
+const DRIVING_FAST: Patience = Patience { first: Duration::from_millis(25), step: Duration::from_millis(20) };
 const HELD_RECHECK: Duration = Duration::from_millis(4);
+
+fn while_drawing() -> usize {
+    static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| pengvin_apu::dstorage_while_drawing(WORKERS).unwrap_or(WHILE_DRAWING))
+}
+
+fn six_cores_cap() -> usize {
+    static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        pengvin_apu::dstorage_six_cores(WORKERS)
+            .unwrap_or(SIX_CORES)
+            .max(while_drawing())
+    })
+}
+
+fn worker_nice() -> i32 {
+    static VALUE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| pengvin_apu::dstorage_worker_nice().unwrap_or(WORKER_NICE))
+}
+
+fn fast_patience() -> bool {
+    pengvin_apu::dstorage_fast_patience()
+}
 
 struct Patience {
     first: Duration,
@@ -579,9 +604,14 @@ struct Patience {
 }
 
 impl Patience {
-    fn at(moving: f32) -> Self {
+    fn for_mode(fast: bool, moving: f32) -> Self {
+        let (foot, drive) = if fast { (ON_FOOT_FAST, DRIVING_FAST) } else { (ON_FOOT, DRIVING) };
         let between = |foot: Duration, driving: Duration| foot - (foot - driving).mul_f32(moving);
-        Self { first: between(ON_FOOT.first, DRIVING.first), step: between(ON_FOOT.step, DRIVING.step) }
+        Self { first: between(foot.first, drive.first), step: between(foot.step, drive.step) }
+    }
+
+    fn at(moving: f32) -> Self {
+        Self::for_mode(fast_patience(), moving)
     }
 
     fn late(&self, waited: Duration) -> usize {
@@ -756,13 +786,16 @@ impl DecodeLimit {
             }
             Self::Shared(n) => inflating >= n,
             Self::Moving => {
-                inflating >= WHILE_DRAWING + late + ((WORKERS - WHILE_DRAWING) as f32 * moving) as usize
+                let wd = while_drawing();
+                inflating >= wd + late + ((WORKERS.saturating_sub(wd)) as f32 * moving) as usize
             }
             Self::Ramping => {
+                let wd = while_drawing();
+                let six = six_cores_cap();
                 if blocks::decoded_active() {
-                    return inflating >= WHILE_DRAWING + late + ((SIX_CORES - WHILE_DRAWING) as f32 * moving).round() as usize;
+                    return inflating >= wd + late + ((six.saturating_sub(wd)) as f32 * moving).round() as usize;
                 }
-                let Some(extra) = inflating.checked_sub(SIX_CORES) else {
+                let Some(extra) = inflating.checked_sub(six) else {
                     return false;
                 };
                 frame.wrapping_sub(*lane.limited_frame.get_or_insert(frame)) <= extra as u64
@@ -810,7 +843,14 @@ fn scheduler() -> Option<&'static Scheduler> {
                 .is_ok()
             })
             .count();
-        tracing::info!(workers = started, "dstorage: workers");
+        tracing::info!(
+            workers = started,
+            while_drawing = while_drawing(),
+            six_cores = six_cores_cap(),
+            worker_nice = worker_nice(),
+            fast_patience = fast_patience(),
+            "dstorage: workers"
+        );
     });
     Some(scheduler)
 }
@@ -839,7 +879,7 @@ impl Scheduler {
         match lanes.submit(id) {
             0 => {}
             1 => self.work.notify_one(),
-            _ if lanes.inflating >= WHILE_DRAWING && lanes.hold_until_drawn() => self.work.notify_one(),
+            _ if lanes.inflating >= while_drawing() && lanes.hold_until_drawn() => self.work.notify_one(),
             _ => self.work.notify_all(),
         }
     }
@@ -976,7 +1016,7 @@ fn work(scheduler: &'static Scheduler, index: usize) {
         idle = None;
         let began = Instant::now();
         if !is_behind && !loading() {
-            pengvin_linux::thread::lower_current(WORKER_NICE);
+            pengvin_linux::thread::lower_current(worker_nice());
             is_behind = true;
         }
         let asked = pengvin_probe::now();
@@ -1146,7 +1186,7 @@ impl Lanes {
                 } else if drawing
                     && packed
                     && !l.waiting
-                    && inflating >= WHILE_DRAWING + late
+                    && inflating >= while_drawing() + late
                 {
                     pengvin_probe::tally!("streaming: a request waits while the title draws", 1);
                     self.held = true;

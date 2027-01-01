@@ -470,6 +470,61 @@ pub fn present_beside_override() -> Option<bool> {
     env_flag("POCKETVIN_PRESENT_BESIDE")
 }
 
+fn parse_clamped_i32(raw: &str, min: i32, max: i32) -> Option<i32> {
+    raw.trim().parse::<i32>().ok().map(|v| v.clamp(min, max))
+}
+
+fn parse_clamped_usize(raw: &str, min: usize, max: usize) -> Option<usize> {
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|&v| v >= 1)
+        .map(|v| v.clamp(min, max))
+}
+
+/// `POCKETVIN_DSTORAGE_WORKER_NICE`: optional override for `dstorage` worker nice value (`-15..=19`).
+/// Always opt-in (`None` preserves stock `WORKER_NICE = 10`, which maps to `THREAD_PRIORITY_LOWEST` on Windows).
+pub fn dstorage_worker_nice() -> Option<i32> {
+    static VALUE: OnceLock<Option<i32>> = OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("POCKETVIN_DSTORAGE_WORKER_NICE")
+            .ok()
+            .and_then(|raw| parse_clamped_i32(&raw, -15, 19))
+    })
+}
+
+/// `POCKETVIN_DSTORAGE_WHILE_DRAWING`: optional override for `dstorage` packed decode limit while drawing (`1..=max`).
+/// Always opt-in (`None` preserves stock `WHILE_DRAWING = 2`).
+pub fn dstorage_while_drawing(max: usize) -> Option<usize> {
+    static VALUE: OnceLock<Option<usize>> = OnceLock::new();
+    let raw = *VALUE.get_or_init(|| {
+        std::env::var("POCKETVIN_DSTORAGE_WHILE_DRAWING")
+            .ok()
+            .and_then(|s| parse_clamped_usize(&s, 1, usize::MAX))
+    });
+    raw.map(|v| v.clamp(1, max.max(1)))
+}
+
+/// `POCKETVIN_DSTORAGE_SIX_CORES`: optional override for 6-core `dstorage` decode cap (`1..=max`).
+/// Always opt-in (`None` preserves stock `SIX_CORES = 4`).
+pub fn dstorage_six_cores(max: usize) -> Option<usize> {
+    static VALUE: OnceLock<Option<usize>> = OnceLock::new();
+    let raw = *VALUE.get_or_init(|| {
+        std::env::var("POCKETVIN_DSTORAGE_SIX_CORES")
+            .ok()
+            .and_then(|s| parse_clamped_usize(&s, 1, usize::MAX))
+    });
+    raw.map(|v| v.clamp(1, max.max(1)))
+}
+
+/// `POCKETVIN_DSTORAGE_FAST_PATIENCE`: opt-in faster `dstorage` draw-gate patience
+/// (`80/100 ms` on foot, `25/20 ms` driving) instead of stock (`300/500 ms` on foot, `80/40 ms` driving).
+/// Always opt-in (`false` under `auto` and `deck`/`z1e` bundles).
+pub fn dstorage_fast_patience() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_DSTORAGE_FAST_PATIENCE").unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,6 +692,24 @@ mod tests {
             PressureLevel::Normal
         );
         assert!(coord.evaluate(&pc_16gb, ProfileMode::Auto, &tight).pressure >= PressureLevel::High);
+    }
+
+    #[test]
+    fn dstorage_override_parsers_clamp_and_default_conservative() {
+        assert_eq!(dstorage_worker_nice(), None);
+        assert_eq!(dstorage_while_drawing(8), None);
+        assert_eq!(dstorage_six_cores(8), None);
+        assert!(!dstorage_fast_patience());
+
+        assert_eq!(parse_clamped_i32(" 0 ", -15, 19), Some(0));
+        assert_eq!(parse_clamped_i32("-25", -15, 19), Some(-15));
+        assert_eq!(parse_clamped_i32("40", -15, 19), Some(19));
+        assert_eq!(parse_clamped_i32("bad", -15, 19), None);
+
+        assert_eq!(parse_clamped_usize("0", 1, 8), None);
+        assert_eq!(parse_clamped_usize("4", 1, 8), Some(4));
+        assert_eq!(parse_clamped_usize("99", 1, 8), Some(8));
+        assert_eq!(parse_clamped_usize("-1", 1, 8), None);
     }
 
     #[test]

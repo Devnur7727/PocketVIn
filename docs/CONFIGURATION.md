@@ -1,12 +1,12 @@
 # PocketVIn Configuration & Environment Variable Reference (Milestone 16)
 
 > Source-verified directly from `crates/pengvin-apu/src/{lib,profile,cpu}.rs`.
-> **Safe-default policy:** Under default `POCKETVIN_PROFILE=auto`, **all** experimental tuning switches remain **OFF** (exact upstream WingVIn v0.1.19 behavior). No option lowers graphics quality.
+> **Safe-default policy:** Under default `POCKETVIN_PROFILE=auto`, **all** experimental tuning switches remain **OFF** (exact upstream WingVIn v0.1.22 behavior). No option lowers graphics quality.
 
 ## 1. Profile & Diagnostics
 | Variable | Default | Valid Values | Category | Effect & Risk |
 | --- | --- | --- | --- | --- |
-| `POCKETVIN_PROFILE` | `auto` | `auto`, `deck` (`rdna2`), `z1e` (`ally`/`rdna3`), `off` (`0`/`false`/`desktop`) | Stable selector | `auto` keeps experimental tweaks OFF. `deck`/`z1e` enable the **bundle-safe** subset below (excludes high-risk switches). `off` disables APU classification on non-tight RAM (`> 20 GiB`). |
+| `POCKETVIN_PROFILE` | `auto` | `auto`, `deck` (`rdna2`), `z1e` (`ally`/`rdna3`), `off` (`0`/`false`/`desktop`) | Stable selector | `auto` keeps experimental tweaks OFF. `deck`/`z1e` enable the **bundle-safe** subset below (excludes high-risk switches). `off` disables APU/tight-memory pressure classification even on `<= 20 GiB` RAM. |
 | `POCKETVIN_DIAGNOSTICS` | `false` | `1/true/on/yes` vs `0/false/off/no` | Diagnostic | Opt-in 5 s aggregated `feed` + coordinator summary log (`docs/architecture/DIAGNOSTICS.md`). Zero policy changes; locks a `Mutex` per feed flush when ON (overhead unmeasured). |
 
 ## 2. Bundle-Safe Opt-In Flags (`OFF` under `auto`; `ON` under `deck`/`z1e`; individually overridable)
@@ -34,9 +34,13 @@
 | `POCKETVIN_NO_SHADOW` | `false` | `vk/provider.rs:522` | **High risk:** forces Mesa `NO_SHADOW_BIT` (`alias->no_smem` = *"shadow reads zero"*). Does **NOT** disable Rust `feed/` shadows. |
 | `POCKETVIN_DISABLE_ARENA_COPIES` | `false` | `um/arena.rs:78` | Skips 100 MiB NT streaming-store copies (`written()` returns `false` → falls back to `feed`). Source-proven safe fallback; unmeasured perf. |
 | `POCKETVIN_PRESENT_BESIDE` | unset (uses `PRESENT_BESIDE` switch) | `queue/sender.rs:106` | Forces `PRESENT_BESIDE` `1` or `0` on AMD/RADV. Unmeasured on Deck/Ally. |
+| `POCKETVIN_DSTORAGE_WORKER_NICE` | unset (stock `10`) | `dstorage.rs` | Overrides `dstorage` worker nice (`-15..=19`). Stock `10` maps to `THREAD_PRIORITY_LOWEST` on Windows; try `0` for A/B decode-latency tests. |
+| `POCKETVIN_DSTORAGE_WHILE_DRAWING` | unset (stock `2`) | `dstorage.rs` | Overrides packed decode concurrency while drawing (`1..=8`). Try `4` on 6C/8C handhelds for A/B tests. |
+| `POCKETVIN_DSTORAGE_SIX_CORES` | unset (stock `4`) | `dstorage.rs` | Overrides 6-core `dstorage` ramping decode cap (`1..=8`, raised to `>= while_drawing`). |
+| `POCKETVIN_DSTORAGE_FAST_PATIENCE` | `false` | `dstorage.rs` | Uses faster draw-gate patience (`80/100 ms` on foot, `25/20 ms` driving) vs stock (`300/500 ms` on foot, `80/40 ms` driving). |
 
 ## 4. User-Selectable Graphics Presets (`graphics.preset`)
 Separate from core-engine `POCKETVIN_*` flags (which **never** reduce visual quality): `graphics.preset = "handheld_low"` (**Handheld Low**) is an optional, explicit user-selectable preset below `Handheld` (`Series S` base + `Low` GI/textures/vehicle textures, `max_tex_upgrades_per_frame = 3`, `grass_lod = 0.35`, `lod_scale = 0.8`, `shadow_particle_shadows = false`, `motion_blur = false`, `vrsEnabled = true`, `ssro_sample_count = 1`, `manual_mip_bias = 0.0`). Default preset selection is unchanged.
 
 ## 5. Rollback
-Unset all `POCKETVIN_*` environment variables (or set `POCKETVIN_PROFILE=auto` with no per-feature flags) to return immediately to exact baseline WingVIn v0.1.19 behavior.
+Unset all `POCKETVIN_*` environment variables (or set `POCKETVIN_PROFILE=auto` with no per-feature flags) to return immediately to exact baseline WingVIn v0.1.22 behavior.
