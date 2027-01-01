@@ -552,7 +552,7 @@ pub fn compile_threads_override(max: usize) -> Option<usize> {
 }
 
 fn parse_mib_bytes(raw: &str) -> Option<u64> {
-    raw.trim().parse::<u64>().ok().map(|mib| mib.saturating_shl(20))
+    raw.trim().parse::<u64>().ok().map(|mib| mib.saturating_mul(1 << 20))
 }
 
 /// `POCKETVIN_COMMIT_HEADROOM_MB`: optional Windows commit-charge floor (MiB) for background shader compiles.
