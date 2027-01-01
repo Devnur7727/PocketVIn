@@ -251,6 +251,7 @@ fn select_shader(
     };
     if shader.stage != opts.stage
         || (opts.target.automatic_shaders && !shader.automatic)
+        || (shader.name == "primary_shade_gfx11" && !pengvin_apu::rdna3_native_shaders_enabled())
         || !shader.architectures.contains(&architecture)
         || !(shader.matches)(code, opts)
     {

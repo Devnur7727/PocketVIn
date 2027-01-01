@@ -525,6 +525,48 @@ pub fn dstorage_fast_patience() -> bool {
     *ON.get_or_init(|| env_flag("POCKETVIN_DSTORAGE_FAST_PATIENCE").unwrap_or(false))
 }
 
+/// `POCKETVIN_RDNA3_NATIVE_SHADERS`: opt-in selector for `primary_shade_gfx11` on RDNA 3 (`gfx11`).
+/// Always opt-in (`false` under `auto` and `deck`/`z1e` bundles) until output-verified on real Z1E hardware.
+pub fn rdna3_native_shaders_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_RDNA3_NATIVE_SHADERS").unwrap_or(false))
+}
+
+/// `POCKETVIN_SYNC_SWAPCHAIN_TEARDOWN`: opt-in synchronous WDDM2 swapchain teardown & full queue drain
+/// on recreation (`swapchain.rs`). Always opt-in (`false` under `auto` and `deck`/`z1e` bundles).
+pub fn sync_swapchain_teardown_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_SYNC_SWAPCHAIN_TEARDOWN").unwrap_or(false))
+}
+
+/// `POCKETVIN_COMPILE_THREADS`: optional override for shader-compiler `host_threads()` (`1..=max`).
+/// Always opt-in (`None` preserves host logical CPU count).
+pub fn compile_threads_override(max: usize) -> Option<usize> {
+    static VALUE: OnceLock<Option<usize>> = OnceLock::new();
+    let raw = *VALUE.get_or_init(|| {
+        std::env::var("POCKETVIN_COMPILE_THREADS")
+            .ok()
+            .and_then(|s| parse_clamped_usize(&s, 1, usize::MAX))
+    });
+    raw.map(|v| v.clamp(1, max.max(1)))
+}
+
+fn parse_mib_bytes(raw: &str) -> Option<u64> {
+    raw.trim().parse::<u64>().ok().map(|mib| mib.saturating_shl(20))
+}
+
+/// `POCKETVIN_COMMIT_HEADROOM_MB`: optional Windows commit-charge floor (MiB) for background shader compiles.
+/// Always opt-in (`0` disables the commit-charge gate).
+pub fn compile_commit_headroom_bytes() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        std::env::var("POCKETVIN_COMMIT_HEADROOM_MB")
+            .ok()
+            .and_then(|s| parse_mib_bytes(&s))
+            .unwrap_or(0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,6 +752,14 @@ mod tests {
         assert_eq!(parse_clamped_usize("4", 1, 8), Some(4));
         assert_eq!(parse_clamped_usize("99", 1, 8), Some(8));
         assert_eq!(parse_clamped_usize("-1", 1, 8), None);
+
+        assert!(!rdna3_native_shaders_enabled());
+        assert!(!sync_swapchain_teardown_enabled());
+        assert_eq!(compile_threads_override(16), None);
+        assert_eq!(compile_commit_headroom_bytes(), 0);
+        assert_eq!(parse_mib_bytes(" 4096 "), Some(4096 << 20));
+        assert_eq!(parse_mib_bytes("0"), Some(0));
+        assert_eq!(parse_mib_bytes("bad"), None);
     }
 
     #[test]

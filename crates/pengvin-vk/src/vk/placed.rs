@@ -62,7 +62,13 @@ fn resting() -> bool {
 
 fn refused() {
     *LAST_REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
-    REFUSED.fetch_add(1, Ordering::Relaxed);
+    let count = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
+    if count == REFUSED_AT_MOST {
+        tracing::error!(
+            refused = count,
+            "placed BAR card memory hit retry limit; pausing temporarily before retry (falling back to RAM + copy meanwhile)"
+        );
+    }
 }
 
 /// Whether the pool of `bytes` being made may be such memory.

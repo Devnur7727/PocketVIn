@@ -450,7 +450,7 @@ impl Drop for Chain {
         if let Some(amd) = self.amd.take() {
             amd.destroy(self.ctx, self.raw);
             super::framegen::release_queue();
-        } else if self.surface.wayland || !destroy_beside(self.ctx, self.raw, &self.surface) {
+        } else if self.surface.wayland || pengvin_apu::sync_swapchain_teardown_enabled() || !destroy_beside(self.ctx, self.raw, &self.surface) {
             // SAFETY: the presenter made it, waited for its work and uses it no more.
             unsafe { (self.ctx.dev.destroy_swapchain_khr.unwrap())(self.ctx.device, self.raw, std::ptr::null()) };
         }
@@ -525,7 +525,10 @@ impl Chain {
             drop(old.take_if(|chain| chain.amd.is_some()));
             super::framegen::release_queue();
         }
-        if let Some(previous) = &old {
+        if pengvin_apu::sync_swapchain_teardown_enabled() {
+            // Opt-in synchronous release before recreating on the same HWND (avoids DXGI/WDDM2 races).
+            drop(old.take());
+        } else if let Some(previous) = &old {
             ci.oldSwapchain = previous.raw;
         }
         if timing {
@@ -898,9 +901,16 @@ impl SwapchainPresenter {
             self.needs_recreate = true;
             return Ok(false);
         }
+        let sync_teardown = pengvin_apu::sync_swapchain_teardown_enabled();
         self.ctx.graphics_queue().wait_idle(self.ctx)?;
-        if self.dlssg.is_some() {
+        if sync_teardown || self.dlssg.is_some() {
             self.ctx.compute_queue().wait_idle(self.ctx)?;
+        }
+        if sync_teardown {
+            self.ctx.transfer_queue().wait_idle(self.ctx)?;
+            if let Some(sq) = self.ctx.sparse_queue() {
+                sq.wait_idle(self.ctx)?;
+            }
         }
         if self.active.as_ref().is_some_and(|a| a.dedicated_present)
             && let Some(pq) = self.ctx.paced_present_queue()

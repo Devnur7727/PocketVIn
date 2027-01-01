@@ -376,7 +376,10 @@ pub(super) fn working_ahead() -> bool {
 /// Asked once: every answer reads the files of each control group the process is in, and draws ask for it.
 pub(crate) fn host_threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
-    *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+    *THREADS.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+        pengvin_apu::compile_threads_override(logical.max(1)).unwrap_or(logical)
+    })
 }
 
 static BESIDE: AtomicBool = AtomicBool::new(false);
@@ -394,9 +397,24 @@ pub(crate) fn pass_threads() -> usize {
     if is_beside() { workers() } else { host_threads() }
 }
 
+fn commit_room_short(commit_floor: u64) -> bool {
+    #[cfg(windows)]
+    {
+        commit_floor > 0 && pengvin_linux::mem::room()[1] < commit_floor
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = commit_floor;
+        false
+    }
+}
+
 pub(crate) fn wait_for_room() {
     const ROOM: u64 = 3 << 30;
-    while is_beside() && super::objects::warm::available() < ROOM {
+    let commit_floor = pengvin_apu::compile_commit_headroom_bytes();
+    while is_beside()
+        && (super::objects::warm::available() < ROOM || commit_room_short(commit_floor))
+    {
         std::thread::park_timeout(std::time::Duration::from_millis(250));
     }
 }

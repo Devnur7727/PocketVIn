@@ -38,6 +38,10 @@
 | `POCKETVIN_DSTORAGE_WHILE_DRAWING` | unset (stock `2`) | `dstorage.rs` | Overrides packed decode concurrency while drawing (`1..=8`). Try `4` on 6C/8C handhelds for A/B tests. |
 | `POCKETVIN_DSTORAGE_SIX_CORES` | unset (stock `4`) | `dstorage.rs` | Overrides 6-core `dstorage` ramping decode cap (`1..=8`, raised to `>= while_drawing`). |
 | `POCKETVIN_DSTORAGE_FAST_PATIENCE` | `false` | `dstorage.rs` | Uses faster draw-gate patience (`80/100 ms` on foot, `25/20 ms` driving) vs stock (`300/500 ms` on foot, `80/40 ms` driving). |
+| `POCKETVIN_RDNA3_NATIVE_SHADERS` | `false` | `native/{registry.rs,mod.rs}` | Enables `primary_shade_gfx11` on RDNA 3 (`gfx11`); automatic fallback when OFF. Unvalidated on real Z1E hardware. |
+| `POCKETVIN_SYNC_SWAPCHAIN_TEARDOWN` | `false` | `vk/swapchain.rs` | Drops old swapchain synchronously and drains graphics/compute/transfer/sparse queues on recreation (Windows WDDM2 race A/B test). |
+| `POCKETVIN_COMPILE_THREADS` | unset (logical CPUs) | `d3d12x/compiler.rs` | Overrides shader-compiler `host_threads()` (`1..=logical`) to reduce 16 GB commit spikes during precompile. |
+| `POCKETVIN_COMMIT_HEADROOM_MB` | `0` (off) | `d3d12x/compiler.rs` | Windows commit-charge headroom floor (MiB) before background shader compiles proceed (`4096` recommended for A/B tests on 16 GB). |
 
 ## 4. User-Selectable Graphics Presets (`graphics.preset`)
 Separate from core-engine `POCKETVIN_*` flags (which **never** reduce visual quality): `graphics.preset = "handheld_low"` (**Handheld Low**) is an optional, explicit user-selectable preset below `Handheld` (`Series S` base + `Low` GI/textures/vehicle textures, `max_tex_upgrades_per_frame = 3`, `grass_lod = 0.35`, `lod_scale = 0.8`, `shadow_particle_shadows = false`, `motion_blur = false`, `vrsEnabled = true`, `ssro_sample_count = 1`, `manual_mip_bias = 0.0`). Default preset selection is unchanged.

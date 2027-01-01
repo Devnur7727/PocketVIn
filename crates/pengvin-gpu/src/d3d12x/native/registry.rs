@@ -1875,6 +1875,16 @@ shaders! {
         automatic: true,
     }
 
+    // Opt-in via `POCKETVIN_RDNA3_NATIVE_SHADERS=1` in `native/mod.rs::select_shader()`.
+    primary_shade_gfx11("primary_shade.comp", ["-DPENGVIN_GFX11"]) {
+        stage: Compute(Raw, F32),
+        matches: compute::PRIMARY_SHADE,
+        architectures: &[Architecture::Rdna3],
+        lds_dwords: 0,
+        uses_raw_desc: true,
+        automatic: true,
+    }
+
     primary_shade_gfx12("primary_shade.comp", ["-DPENGVIN_GFX12"]) {
         stage: Compute(Raw, F32),
         matches: compute::PRIMARY_SHADE,

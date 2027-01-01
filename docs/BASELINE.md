@@ -16,9 +16,9 @@
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Upstream sync | **WingVIn `v0.1.22`** (`a26a45f3ec0cf0886e57bbae1ba4ed9b887c51e5`, core applied via `git apply --3way` excluding `README.md`, `Cargo.toml`/`Cargo.lock` `vise` member, and `mods/vise/` sources; 589-byte `mods/vise/icon.svg` kept for `mod_builds.rs:180`; auto-updater endpoints cleared) |
 | Active branch | `handheld/core-engine` |
-| `HEAD` (prior to opt-in `dstorage` controls) | `86a20e1` |
-| `origin/handheld/core-engine` (prior to opt-in `dstorage` controls) | `86a20e1` |
-| Commits ahead of `main` | **39** (at `86a20e1`, CI [`53151427499`](https://github.com/Devnur7727/PocketVIn/actions/runs/53151427499) double green) |
+| `HEAD` (prior to RDNA3/Windows opt-in batch) | `7f77cc4` |
+| `origin/handheld/core-engine` (prior to RDNA3/Windows opt-in batch) | `7f77cc4` |
+| Commits ahead of `main` | **41** (at `7f77cc4`; CI `53152729287` superseded by this push) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
@@ -66,6 +66,8 @@
 | 37 | `9d8c8c9` | chore | Synced WingVIn `v0.1.20`–`v0.1.21` (`602a0a2`) with PocketVIn APU hooks intact; CI `52834587684` double green |
 | 38 | `4777e8c` | chore | Synced core WingVIn `v0.1.22` (`a26a45f`) excluding `mods/vise/` sources (kept 589-byte `icon.svg`) |
 | 39 | `86a20e1` | fix | Skipped coordinator memory sampling in `residency.rs::vram_low()` when disabled; CI `53151427499` double green |
+| 40 | `e81469f` | feat | Added opt-in `POCKETVIN_DSTORAGE_{WORKER_NICE,WHILE_DRAWING,SIX_CORES,FAST_PATIENCE}` overrides |
+| 41 | `7f77cc4` | ci | Enabled `pengvin-vk` `card::tests` and `host::tests` on Windows CI too |
 
 ---
 
