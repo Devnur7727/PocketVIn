@@ -48,6 +48,7 @@
 | `POCKETVIN_TITLE_OPT_CAS_ADD` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | 44-site `[gfxContext+0x12198]` CAS → `LOCK ADD` (12) / `LOCK XADD` (31 full + 1 `XaddNoCmp`), guarded by full-image `.pdata`/unwind/branch interior-target proof, byte verification, and transactional rollback. |
 | `POCKETVIN_TITLE_OPT_PSO_CACHE` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | Per-thread content-keyed 128×2 L1 cache over `+0xb5a5d0` with teardown generation tracking on `+0x2482c70` entry (`extern "win64"`; distinct from `hooks/bvh.rs` `+0x248_3991` call site). |
 | `POCKETVIN_TITLE_OPT_PSO_VERIFY` | `false` | `title_opt.rs` | Diagnostic parity check for `POCKETVIN_TITLE_OPT_PSO_CACHE` (always calls `orig` on hits and logs mismatches). Remains `false` even when `POCKETVIN_TITLE_OPT=1`. |
+| `POCKETVIN_TITLE_OPT_RT_PREFETCH` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | Bounded 4-record `prefetcht0` lookahead in the serial RT scene collector (`+0x3262703`, bit-exact hint). |
 
 ## 4. User-Selectable Graphics Presets (`graphics.preset`)
 Separate from core-engine `POCKETVIN_*` flags (which **never** reduce visual quality): `graphics.preset = "handheld_low"` (**Handheld Low**) is an optional, explicit user-selectable preset below `Handheld` (`Series S` base + `Low` GI/textures/vehicle textures, `max_tex_upgrades_per_frame = 3`, `grass_lod = 0.35`, `lod_scale = 0.8`, `shadow_particle_shadows = false`, `motion_blur = false`, `vrsEnabled = true`, `ssro_sample_count = 1`, `manual_mip_bias = 0.0`). Default preset selection is unchanged.

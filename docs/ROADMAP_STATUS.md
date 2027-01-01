@@ -1,6 +1,6 @@
 # PocketVIn Roadmap Execution Status (`M0–M18`)
 
-> Updated `2027-01-01` on `handheld/core-engine` (44 commits pushed at `6f4a75b`, CI [`53156670801`](https://github.com/Devnur7727/PocketVIn/actions/runs/53156670801) **double green**; queuing `ae6f2a3` 44-site CAS patch + opt-in `+0xb5a5d0` PSO L1 cache commit for push & CI).
+> Updated `2027-01-01` on `handheld/core-engine` (46 commits pushed at `9e0299f`, CI [`53160353809`](https://github.com/Devnur7727/PocketVIn/actions/runs/53160353809) **double green** including all 16 `title_opt::tests`; pushing commit 47 adding opt-in `+0x3262703` RT collector prefetch — all non-overlapping bit-exact `tequila` `title_opt.rs` levers complete).
 > No performance gains claimed; no hardware-dependent exit criteria marked done.
 
 | Milestone | Status | Primary Deliverable | Remaining Blocker / Notes |
@@ -19,12 +19,12 @@
 | **M11** — Sync & queue efficiency | **PARTIAL** | [MILESTONE_10_11_TEXTURES_AND_SYNC.md](MILESTONE_10_11_TEXTURES_AND_SYNC.md) | Dependency map complete; spin/wait timings blocked on hardware |
 | **M12** — RDNA2/RDNA3 shader coverage | **PARTIAL** | [MILESTONE_12_RDNA_SHADERS.md](MILESTONE_12_RDNA_SHADERS.md), opt-in `primary_shade_gfx11` | `primary_shade_gfx11` registered behind `POCKETVIN_RDNA3_NATIVE_SHADERS=1` (default OFF); RDNA3 rendering validation + `vehicle.mesh` port pending |
 | **M13** — Benchmark infrastructure | **DONE (docs)** | [HANDHELD_BENCHMARK_GUIDE.md](HANDHELD_BENCHMARK_GUIDE.md), [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md) | Requires tester execution on Deck & Ally |
-| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Double-green verified (`53156670801`, `6f4a75b`): runs `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, `title_opt::tests`, `card::tests`, `host::tests` (both OSes) |
+| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Double-green verified (`53160353809`, `9e0299f`): runs `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, 16 `title_opt::tests`, `card::tests`, `host::tests` (both OSes) |
 | **M15** — Deck & Ally hardware validation | **BLOCKED** | — | **Requires physical Steam Deck & ROG Ally Z1 Extreme** |
 | **M16** — Configuration & UX | **DONE** | [CONFIGURATION.md](CONFIGURATION.md) | Includes explicit user-selectable `graphics.preset = "handheld_low"` (`Preset::HandheldLow`; default preset unchanged) |
 | **M17** — Integration & upstream maintenance | **BLOCKED** | — | Awaits M15 hardware data |
 | **M18** — Release readiness | **BLOCKED** | — | Awaits M15 verified results before any release claim |
 
 ## Pending Hardware Validation
-1. **CI verification:** push and CI-verify `ae6f2a3` (`POCKETVIN_TITLE_OPT_CAS_ADD`) and the opt-in `+0xb5a5d0` PSO L1 cache (`POCKETVIN_TITLE_OPT_PSO_CACHE`). Note `apps/pengvin` is not compiled by `pocketvin-check.yml`.
+1. **No-hardware note:** `apps/pengvin` is not compiled by `pocketvin-check.yml`; `fast-bcpack 0.2.0 → 0.2.1` waits for a host with `cargo` to update `Cargo.lock`. `priority_scan` (`+0x4d9_d9f0..+0x4d9_daa1`) overlaps `spin_fixes.rs::MPMC_POP_AT` (`+0x4D9_DA60`) and `fast_tanf` is not bit-exact — both intentionally skipped.
 2. **Hardware validation (M15):** run `POCKETVIN_DIAGNOSTICS=1 PENGVIN_STREAM_TELL=1` baseline + single-flag A/B sweeps on Steam Deck and ROG Ally Z1E.

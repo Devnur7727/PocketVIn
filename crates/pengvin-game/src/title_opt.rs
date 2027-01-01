@@ -3,7 +3,7 @@
 //! PocketVIn's cross-platform `pengvin_loader::detour` layer with explicit `extern "win64"` ABI
 //! so both Linux (Steam Deck) and Windows (ROG Ally Z1 Extreme) share one implementation.
 //!
-//! All four levers are strictly opt-in (`POCKETVIN_TITLE_OPT=1` or individual flags) and remain OFF
+//! All five levers are strictly opt-in (`POCKETVIN_TITLE_OPT=1` or individual flags) and remain OFF
 //! under default `POCKETVIN_PROFILE=auto` and handheld bundles until hardware-measured:
 //!
 //! 1. **`div4_patch`** (`POCKETVIN_TITLE_OPT_DIV4=1`): replaces the constant `div rcx` (divisor 4,
@@ -19,6 +19,11 @@
 //!    per-thread content-keyed 128x2 L1 cache over `+0xb5a5d0` with teardown generation tracking on
 //!    the 6-byte function entry at `+0x2482c70` (`extern "win64"`). Distinct from `hooks/bvh.rs`,
 //!    which hooks only the internal call at `+0x248_3991` inside `+0x248_2C70`.
+//! 5. **`rt_collector_prefetch`** (`POCKETVIN_TITLE_OPT_RT_PREFETCH=1`): bounded 4-record
+//!    `prefetcht0` lookahead in the serial RT scene collector at `+0x3262703` (bit-exact hint).
+//!
+//! Intentionally NOT ported: `priority_scan` (`+0x4d9_d9f0..+0x4d9_daa1` overlaps
+//! `spin_fixes.rs::MPMC_POP_AT` at `+0x4D9_DA60`) and `fast_tanf` (not bit-exact).
 //!
 //! Zero byte overlap with `spin_fixes.rs` (`+0x4B40`, `+0x4D9_DA60`, `+0x3_1E30`) or `hooks/bvh.rs`
 //! (`+0x248_3991` call site). Every site checks image bounds and exact retail bytes before writing.
@@ -95,7 +100,8 @@ pub unsafe fn install(base: usize, size: usize, info: &pengvin_pe::ImageInfo) {
     let fast_scan = pengvin_apu::title_opt_fast_scan_enabled();
     let cas_add = pengvin_apu::title_opt_cas_add_enabled();
     let pso_cache = pengvin_apu::title_opt_pso_cache_enabled();
-    if !div4 && !fast_scan && !cas_add && !pso_cache {
+    let rt_prefetch = pengvin_apu::title_opt_rt_prefetch_enabled();
+    if !div4 && !fast_scan && !cas_add && !pso_cache && !rt_prefetch {
         return;
     }
     TITLE_BASE.store(base, Ordering::Release);
@@ -115,6 +121,10 @@ pub unsafe fn install(base: usize, size: usize, info: &pengvin_pe::ImageInfo) {
     if cas_add {
         // SAFETY: forwarded from caller.
         unsafe { install_cas_to_lock_add(base, size, info) };
+    }
+    if rt_prefetch {
+        // SAFETY: forwarded from caller.
+        unsafe { rt_collector::install(base, size, info) };
     }
 }
 
@@ -1233,6 +1243,22 @@ fn check_in_parts<T: Sync>(
 
 /// # Safety
 /// `base..base + size` is the mapped retail title image before title threads start.
+unsafe fn verify_image_spans(
+    base: usize,
+    size: usize,
+    info: &pengvin_pe::ImageInfo,
+    spans: &mut [PatchSpan],
+) -> Result<(), String> {
+    // SAFETY: forwarded from caller.
+    unsafe {
+        verify_image_patch_targets(base, size, info, |code, pdata, chained| {
+            verify_spans_no_interior_targets(code, pdata, chained, spans)
+        })
+    }
+}
+
+/// # Safety
+/// `base..base + size` is the mapped retail title image before title threads start.
 unsafe fn verify_image_cas_targets(
     base: usize,
     size: usize,
@@ -1809,6 +1835,132 @@ mod x86 {
 }
 // x86-decoder-end
 
+#[cfg(target_arch = "x86_64")]
+mod rt_collector {
+    //! Bounded 4-record `prefetcht0` lookahead in the serial RT scene collector (`+0x3262703`,
+    //! `POCKETVIN_TITLE_OPT_RT_PREFETCH=1`, default off). Ported from `recompdev/tequila`
+    //! (GPL-3.0-or-later).
+
+    use super::{holds, verify_image_spans};
+
+    const SELECT_RVA: usize = 0x0326_26dd;
+    const INDEX_RVA: usize = 0x0326_26fb;
+    const SITE: usize = 0x0326_2703;
+    const LOOKAHEAD: usize = 4;
+    const RECORD_BYTES: usize = 24;
+
+    const COUNTS: [u8; 16] = [
+        0x8b, 0xae, 0xac, 0, 0, 0, 0x44, 0x8b, 0xbe, 0x9c, 0, 0, 0, 0x41, 0x01, 0xef,
+    ];
+    const SELECT: [u8; 30] = [
+        0x31, 0xc0, 0x41, 0x39, 0xed, 0x89, 0xe9, 0x44, 0x89, 0xea, 0x0f, 0x92, 0xc0, 0x41, 0x0f,
+        0x42, 0xca, 0xc1, 0xe0, 0x04, 0x29, 0xca, 0x48, 0x8b, 0xbc, 0x06, 0xa0, 0, 0, 0,
+    ];
+    const INDEX_LOAD: [u8; 8] = [0x4c, 0x8d, 0x34, 0x52, 0x4a, 0x8b, 0x0c, 0xf7];
+    const ADVANCE: [u8; 12] = [
+        0x41, 0xff, 0xc5, 0x45, 0x39, 0xfd, 0x0f, 0x85, 0xd6, 0xfd, 0xff, 0xff,
+    ];
+    const ORIGINAL: [u8; 11] = [
+        0x48, 0x89, 0x8c, 0x24, 0xa0, 0, 0, 0, 0x48, 0x85, 0xc9,
+    ];
+
+    core::arch::global_asm!(
+        r"
+        .text
+        .globl pocketvin_rt_collector_prefetch_begin
+        .globl pocketvin_rt_collector_prefetch_end
+pocketvin_rt_collector_prefetch_begin:
+        mov [rsp + 0xa8], rcx
+        mov ecx, r15d
+        sub ecx, ebp
+        test eax, eax
+        cmovne ecx, ebp
+        sub ecx, edx
+        jbe 2f
+        cmp ecx, {lookahead}
+        jbe 2f
+        prefetcht0 [rdi + r14*8 + {lookahead_bytes}]
+2:
+        mov rcx, [rsp + 0xa8]
+        test rcx, rcx
+        ret
+pocketvin_rt_collector_prefetch_end:
+        ",
+        lookahead = const LOOKAHEAD,
+        lookahead_bytes = const LOOKAHEAD * RECORD_BYTES,
+    );
+
+    unsafe extern "C" {
+        static pocketvin_rt_collector_prefetch_begin: u8;
+        static pocketvin_rt_collector_prefetch_end: u8;
+    }
+
+    pub(super) fn stub() -> &'static [u8] {
+        let begin = &raw const pocketvin_rt_collector_prefetch_begin;
+        let end = &raw const pocketvin_rt_collector_prefetch_end;
+        // SAFETY: both symbols delimit the immutable assembly routine above.
+        unsafe { std::slice::from_raw_parts(begin, end.addr() - begin.addr()) }
+    }
+
+    /// # Safety
+    /// `base..base + size` is the mapped retail title image before title threads start.
+    unsafe fn verify_loop(
+        base: usize,
+        size: usize,
+        info: &pengvin_pe::ImageInfo,
+    ) -> Result<(), String> {
+        let guards: [(usize, &[u8]); 5] = [
+            (0x0326_25eb, &COUNTS),
+            (SELECT_RVA, &SELECT),
+            (INDEX_RVA, &INDEX_LOAD),
+            (SITE, &ORIGINAL),
+            (0x0326_28fb, &ADVANCE),
+        ];
+        for (rva, expected) in guards {
+            let in_exec = info.sections.iter().any(|section| {
+                section.characteristics & 0x2000_0000 != 0
+                    && rva >= section.rva as usize
+                    && rva
+                        .checked_add(expected.len())
+                        .is_some_and(|end| {
+                            end <= (section.rva as usize).saturating_add(section.virtual_size as usize)
+                                && end <= size
+                        })
+            });
+            // SAFETY: checked executable section bounds against `size`.
+            if !in_exec || !unsafe { holds(base, size, rva, expected) } {
+                return Err(format!("loop guard mismatch at {rva:#x}"));
+            }
+        }
+        let mut spans = [(SELECT_RVA as u64, (SITE + ORIGINAL.len()) as u64, None)];
+        // SAFETY: forwarded from caller.
+        unsafe { verify_image_spans(base, size, info, &mut spans) }
+    }
+
+    /// # Safety
+    /// `base..base + size` is the mapped retail title image and no title thread runs yet.
+    pub(super) unsafe fn install(base: usize, size: usize, info: &pengvin_pe::ImageInfo) {
+        // SAFETY: forwarded from caller.
+        if let Err(err) = unsafe { verify_loop(base, size, info) } {
+            tracing::warn!(error = %err, "title_opt: RT collector prefetch skipped");
+            return;
+        }
+        // SAFETY: verified whole instructions with no external interior branch; no title thread runs yet.
+        match unsafe { pengvin_loader::detour::call_stub(base + SITE, &ORIGINAL, stub()) } {
+            Ok(()) => tracing::info!(
+                lookahead = LOOKAHEAD,
+                "title_opt: RT collector prefetch installed (POCKETVIN_TITLE_OPT_RT_PREFETCH=1)"
+            ),
+            Err(err) => tracing::warn!(error = %err, "title_opt: RT collector prefetch skipped"),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+mod rt_collector {
+    pub(super) unsafe fn install(_base: usize, _size: usize, _info: &pengvin_pe::ImageInfo) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2354,6 +2506,7 @@ mod tests {
         assert!(!pengvin_apu::title_opt_cas_add_enabled());
         assert!(!pengvin_apu::title_opt_pso_cache_enabled());
         assert!(!pengvin_apu::title_opt_pso_verify_enabled());
+        assert!(!pengvin_apu::title_opt_rt_prefetch_enabled());
     }
 
     #[test]
@@ -2609,5 +2762,50 @@ mod tests {
         assert_eq!(got, expected);
         assert_eq!(buf_avx, buf_ref);
         assert_eq!(usize::from_le_bytes(buf_avx[0x12180..0x12188].try_into().unwrap()), 99);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn rt_collector_prefetch_hint_stays_in_the_selected_segment() {
+        const RSP: u8 = 4;
+        const RCX: u8 = 1;
+        const RDI: u8 = 7;
+        const R14: u8 = 14;
+        let code = rt_collector::stub();
+        let instructions = decode_all(code, 0);
+        let reg = |(at, ins): &(u64, x86::Insn)| {
+            ((ins.modrm(&code[*at as usize..]).unwrap() >> 3) & 7) | ((ins.rex & 4) << 1)
+        };
+        let mem = |(at, ins): &(u64, x86::Insn)| ins.memory(&code[*at as usize..]);
+
+        let store = instructions.first().unwrap();
+        assert_eq!((store.1.map, store.1.opcode, store.1.rex & 8), (0, 0x89, 8));
+        assert_eq!(mem(store), Some((Some(RSP), None, 1, 0xa8)));
+        assert_eq!(reg(store), RCX);
+        let (last_at, last) = instructions.last().unwrap();
+        assert_eq!((last.map, last.opcode), (0, 0xc3), "ret");
+        assert_eq!(*last_at as usize + last.len, code.len());
+
+        let hint = instructions
+            .iter()
+            .find(|(at, ins)| {
+                ins.map == 1
+                    && ins.opcode == 0x18
+                    && (ins.modrm(&code[*at as usize..]).unwrap() >> 3) & 7 == 1
+            })
+            .unwrap();
+        assert_eq!(mem(hint), Some((Some(RDI), Some(R14), 8, 96)));
+        let restore_at = hint.0 + hint.1.len as u64;
+        let restore = instructions.iter().find(|i| i.0 == restore_at).unwrap();
+        assert_eq!((restore.1.map, restore.1.opcode, restore.1.rex & 8), (0, 0x8b, 8));
+        assert_eq!(mem(restore), Some((Some(RSP), None, 1, 0xa8)));
+        assert_eq!(reg(restore), RCX);
+        let guards: Vec<_> = instructions
+            .iter()
+            .filter(|(_, i)| (i.map == 0 && i.opcode == 0x76) || (i.map == 1 && i.opcode == 0x86))
+            .collect();
+        assert_eq!(guards.len(), 2);
+        assert!(guards.iter().all(|(_, i)| i.target == Some(restore_at)));
+        assert_eq!(instructions.iter().filter(|(_, i)| i.target.is_some()).count(), 2);
     }
 }

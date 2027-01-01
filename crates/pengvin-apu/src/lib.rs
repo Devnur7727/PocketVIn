@@ -611,6 +611,14 @@ pub fn title_opt_pso_verify_enabled() -> bool {
     *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_PSO_VERIFY").unwrap_or(false))
 }
 
+/// `POCKETVIN_TITLE_OPT_RT_PREFETCH`: opt-in bounded 4-record `prefetcht0` lookahead in the
+/// serial RT scene collector (`+0x3262703`, bit-exact hint). Falls back to `POCKETVIN_TITLE_OPT`
+/// when unset; always default `false`.
+pub fn title_opt_rt_prefetch_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_RT_PREFETCH").unwrap_or_else(title_opt_enabled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,6 +819,7 @@ mod tests {
         assert!(!title_opt_cas_add_enabled());
         assert!(!title_opt_pso_cache_enabled());
         assert!(!title_opt_pso_verify_enabled());
+        assert!(!title_opt_rt_prefetch_enabled());
     }
 
     #[test]

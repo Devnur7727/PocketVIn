@@ -16,9 +16,9 @@
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Upstream sync | **WingVIn `v0.1.22`** (`a26a45f3ec0cf0886e57bbae1ba4ed9b887c51e5`, core applied via `git apply --3way` excluding `README.md`, `Cargo.toml`/`Cargo.lock` `vise` member, and `mods/vise/` sources; 589-byte `mods/vise/icon.svg` kept for `mod_builds.rs:180`; auto-updater endpoints cleared) |
 | Active branch | `handheld/core-engine` |
-| `HEAD` (local prior to push) | `ae6f2a3` + PSO L1 cache commit *(46 commits ahead of `main`)* |
-| `origin/handheld/core-engine` (prior to push) | `6f4a75b` |
-| Commits ahead of `main` | **46** after pushing `ae6f2a3` (44-site CAS) + PSO L1 cache commit (`6f4a75b` CI [`53156670801`](https://github.com/Devnur7727/PocketVIn/actions/runs/53156670801) **double green**) |
+| `HEAD` (pushed next) | `9e0299f` + opt-in `rt_collector` prefetch commit *(47 commits ahead of `main`)* |
+| `origin/handheld/core-engine` (prior to push) | `9e0299f` |
+| Commits ahead of `main` | **47** after pushing opt-in `rt_collector` prefetch (`9e0299f` CI [`53160353809`](https://github.com/Devnur7727/PocketVIn/actions/runs/53160353809) **double green**) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
@@ -72,7 +72,8 @@
 | 43 | `91c4cb4` | fix | Replaced `u64::saturating_shl` with `saturating_mul(1 << 20)` in `pengvin-apu`; CI `53154297261` double green |
 | 44 | `6f4a75b` | feat | Ported opt-in `title_opt.rs` `div4` + AVX2 sparse scan (`extern "win64"`) and added `title_opt::tests` to CI (`53156670801` double green) |
 | 45 | `ae6f2a3` | feat | Ported opt-in 44-site `[gfxContext+0x12198]` CAS → `LOCK ADD`/`LOCK XADD` patch + self-contained `mod x86` interior-target verifier |
-| 46 | *(next)* | feat | Ported opt-in `+0xb5a5d0` per-thread content-keyed PSO L1 cache + `+0x2482c70` entry teardown generation hook (`extern "win64"`) |
+| 46 | `9e0299f` | feat | Ported opt-in `+0xb5a5d0` per-thread content-keyed PSO L1 cache + `+0x2482c70` entry teardown generation hook (`extern "win64"`; CI `53160353809` double green) |
+| 47 | *(next)* | feat | Ported opt-in `+0x3262703` bounded 4-record RT collector `prefetcht0` lookahead (skipped overlapping `priority_scan` and non-bit-exact `fast_tanf`) |
 
 ---
 
@@ -96,6 +97,7 @@ Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workf
 
 | Run ID | SHA | Status | Conclusion | Created (UTC) |
 | --- | --- | --- | --- | --- |
+| `53160353809` | `9e0299f` | `completed` | `success` | `2027-01-01T15:51:29Z` *(double green: Linux + Windows passed `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, all 16 `title_opt::tests` incl. 44-site CAS + PSO L1 cache, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |
 | `53156670801` | `6f4a75b` | `completed` | `success` | `2027-01-01T15:19:13Z` *(double green: Linux + Windows passed `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, `title_opt::tests`, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |
 | `53154297261` | `91c4cb4` | `completed` | `success` | `2027-01-01T14:57:38Z` *(double green: includes `pengvin-vk` `card::tests` & `host::tests` on Windows + Linux, `primary_shade_gfx11` build, opt-in `dstorage`/Windows controls)* |
 | `53151427499` | `86a20e1` | `completed` | `success` | `2027-01-01T14:33:13Z` *(double green: includes core WingVIn `v0.1.22` sync + `vram_low()` zero-overhead guard)* |
