@@ -42,6 +42,9 @@
 | `POCKETVIN_SYNC_SWAPCHAIN_TEARDOWN` | `false` | `vk/swapchain.rs` | Drops old swapchain synchronously and drains graphics/compute/transfer/sparse queues on recreation (Windows WDDM2 race A/B test). |
 | `POCKETVIN_COMPILE_THREADS` | unset (logical CPUs) | `d3d12x/compiler.rs` | Overrides shader-compiler `host_threads()` (`1..=logical`) to reduce 16 GB commit spikes during precompile. |
 | `POCKETVIN_COMMIT_HEADROOM_MB` | `0` (off) | `d3d12x/compiler.rs` | Windows commit-charge headroom floor (MiB) before background shader compiles proceed (`4096` recommended for A/B tests on 16 GB). |
+| `POCKETVIN_TITLE_OPT` | `false` | `pengvin-game/src/title_opt.rs` | Master opt-in switch for byte-verified guest-CPU micro-optimizations (from `recompdev/tequila`, GPL-3.0-or-later; `extern "win64"` on Linux & Windows). |
+| `POCKETVIN_TITLE_OPT_DIV4` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | Constant `div rcx` (4) → `shr eax, 2` at `+0x4d9f2f8` (full context/helper/table byte verification + rollback). |
+| `POCKETVIN_TITLE_OPT_FAST_SCAN` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | AVX2 128-byte `vptest` sparse scan at `+0x4da9ec0` (full 129-byte verification; preserves exact callback order and zeroing). |
 
 ## 4. User-Selectable Graphics Presets (`graphics.preset`)
 Separate from core-engine `POCKETVIN_*` flags (which **never** reduce visual quality): `graphics.preset = "handheld_low"` (**Handheld Low**) is an optional, explicit user-selectable preset below `Handheld` (`Series S` base + `Low` GI/textures/vehicle textures, `max_tex_upgrades_per_frame = 3`, `grass_lod = 0.35`, `lod_scale = 0.8`, `shadow_particle_shadows = false`, `motion_blur = false`, `vrsEnabled = true`, `ssro_sample_count = 1`, `manual_mip_bias = 0.0`). Default preset selection is unchanged.

@@ -567,6 +567,27 @@ pub fn compile_commit_headroom_bytes() -> u64 {
     })
 }
 
+/// `POCKETVIN_TITLE_OPT`: master opt-in switch for byte-verified guest-CPU micro-optimizations
+/// ported from `recompdev/tequila` (`title_opt.rs`, GPL-3.0-or-later). Always opt-in (`false`).
+pub fn title_opt_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT").unwrap_or(false))
+}
+
+/// `POCKETVIN_TITLE_OPT_DIV4`: opt-in constant `div rcx` (4) -> `shr eax, 2` at `+0x4d9f2f8`.
+/// Falls back to `POCKETVIN_TITLE_OPT` when unset; always default `false`.
+pub fn title_opt_div4_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_DIV4").unwrap_or_else(title_opt_enabled))
+}
+
+/// `POCKETVIN_TITLE_OPT_FAST_SCAN`: opt-in AVX2 128-byte `vptest` sparse scan at `+0x4da9ec0`.
+/// Falls back to `POCKETVIN_TITLE_OPT` when unset; always default `false`.
+pub fn title_opt_fast_scan_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_FAST_SCAN").unwrap_or_else(title_opt_enabled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -760,6 +781,10 @@ mod tests {
         assert_eq!(parse_mib_bytes(" 4096 "), Some(4096 << 20));
         assert_eq!(parse_mib_bytes("0"), Some(0));
         assert_eq!(parse_mib_bytes("bad"), None);
+
+        assert!(!title_opt_enabled());
+        assert!(!title_opt_div4_enabled());
+        assert!(!title_opt_fast_scan_enabled());
     }
 
     #[test]

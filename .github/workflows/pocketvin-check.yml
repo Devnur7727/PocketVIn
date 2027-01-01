@@ -85,8 +85,10 @@ jobs:
       - name: Run pure-software core unit tests (dstorage blocks)
         run: cargo test -p pengvin-hle --lib modules::dstorage::blocks::tests
 
-      - name: Run graphics preset unit tests (HandheldLow)
-        run: cargo test -p pengvin-game --lib graphics_settings::handheld_low_tests
+      - name: Run graphics preset and title_opt unit tests
+        run: |
+          cargo test -p pengvin-game --lib graphics_settings::handheld_low_tests
+          cargo test -p pengvin-game --lib title_opt::tests
 
       - name: Run pure-software feed ring and GPU detection unit tests
         run: |

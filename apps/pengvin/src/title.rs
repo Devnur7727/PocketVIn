@@ -1089,6 +1089,7 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
         ahead::install(base);
         // SAFETY: the hash names the retail image mapped at `base`, and no title thread runs yet.
         unsafe {
+            pengvin_game::title_opt::install(base, size);
             if settings.title.free_roam_rain {
                 pengvin_game::rain::install(base, size);
             }

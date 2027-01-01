@@ -1,6 +1,6 @@
 # PocketVIn Roadmap Execution Status (`M0–M18`)
 
-> Updated `2027-01-01` on `handheld/core-engine` (41 commits ahead of `main` at `7f77cc4`, last double-green CI [`53151427499`](https://github.com/Devnur7727/PocketVIn/actions/runs/53151427499) at `86a20e1`; adding opt-in `primary_shade_gfx11`, sync WDDM2 swapchain teardown, compile-thread/commit guards, and `placed.rs` retry log).
+> Updated `2027-01-01` on `handheld/core-engine` (43 commits ahead of `main` at `91c4cb4`, CI [`53154297261`](https://github.com/Devnur7727/PocketVIn/actions/runs/53154297261) **double green** including Windows `card::tests`/`host::tests` and `primary_shade_gfx11` compilation; adding opt-in `title_opt.rs` `div4` + AVX2 sparse scan from `recompdev/tequila`).
 > No performance gains claimed; no hardware-dependent exit criteria marked done.
 
 | Milestone | Status | Primary Deliverable | Remaining Blocker / Notes |
@@ -19,7 +19,7 @@
 | **M11** — Sync & queue efficiency | **PARTIAL** | [MILESTONE_10_11_TEXTURES_AND_SYNC.md](MILESTONE_10_11_TEXTURES_AND_SYNC.md) | Dependency map complete; spin/wait timings blocked on hardware |
 | **M12** — RDNA2/RDNA3 shader coverage | **PARTIAL** | [MILESTONE_12_RDNA_SHADERS.md](MILESTONE_12_RDNA_SHADERS.md), opt-in `primary_shade_gfx11` | `primary_shade_gfx11` registered behind `POCKETVIN_RDNA3_NATIVE_SHADERS=1` (default OFF); RDNA3 rendering validation + `vehicle.mesh` port pending |
 | **M13** — Benchmark infrastructure | **DONE (docs)** | [HANDHELD_BENCHMARK_GUIDE.md](HANDHELD_BENCHMARK_GUIDE.md), [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md) | Requires tester execution on Deck & Ally |
-| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Runs `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, `card::tests`, and `host::tests` on **both** Linux and Windows (after `v0.1.22` fixed upstream Windows `#[cfg(test)]` bugs) |
+| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Double-green verified (`53154297261`): runs `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, `card::tests`, `host::tests` (both OSes), plus `title_opt::tests` added next |
 | **M15** — Deck & Ally hardware validation | **BLOCKED** | — | **Requires physical Steam Deck & ROG Ally Z1 Extreme** |
 | **M16** — Configuration & UX | **DONE** | [CONFIGURATION.md](CONFIGURATION.md) | Includes explicit user-selectable `graphics.preset = "handheld_low"` (`Preset::HandheldLow`; default preset unchanged) |
 | **M17** — Integration & upstream maintenance | **BLOCKED** | — | Awaits M15 hardware data |

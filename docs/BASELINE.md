@@ -16,9 +16,9 @@
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Upstream sync | **WingVIn `v0.1.22`** (`a26a45f3ec0cf0886e57bbae1ba4ed9b887c51e5`, core applied via `git apply --3way` excluding `README.md`, `Cargo.toml`/`Cargo.lock` `vise` member, and `mods/vise/` sources; 589-byte `mods/vise/icon.svg` kept for `mod_builds.rs:180`; auto-updater endpoints cleared) |
 | Active branch | `handheld/core-engine` |
-| `HEAD` (prior to RDNA3/Windows opt-in batch) | `7f77cc4` |
-| `origin/handheld/core-engine` (prior to RDNA3/Windows opt-in batch) | `7f77cc4` |
-| Commits ahead of `main` | **41** (at `7f77cc4`; CI `53152729287` superseded by this push) |
+| `HEAD` (prior to `title_opt` port) | `91c4cb4` |
+| `origin/handheld/core-engine` (prior to `title_opt` port) | `91c4cb4` |
+| Commits ahead of `main` | **43** (at `91c4cb4`, CI [`53154297261`](https://github.com/Devnur7727/PocketVIn/actions/runs/53154297261) double green) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
@@ -68,6 +68,8 @@
 | 39 | `86a20e1` | fix | Skipped coordinator memory sampling in `residency.rs::vram_low()` when disabled; CI `53151427499` double green |
 | 40 | `e81469f` | feat | Added opt-in `POCKETVIN_DSTORAGE_{WORKER_NICE,WHILE_DRAWING,SIX_CORES,FAST_PATIENCE}` overrides |
 | 41 | `7f77cc4` | ci | Enabled `pengvin-vk` `card::tests` and `host::tests` on Windows CI too |
+| 42 | `f2628c1` | feat | Added opt-in `primary_shade_gfx11`, sync swapchain teardown, compile-thread/commit guards, and `placed.rs` retry log |
+| 43 | `91c4cb4` | fix | Replaced `u64::saturating_shl` with `saturating_mul(1 << 20)` in `pengvin-apu`; CI `53154297261` double green |
 
 ---
 
@@ -91,6 +93,7 @@ Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workf
 
 | Run ID | SHA | Status | Conclusion | Created (UTC) |
 | --- | --- | --- | --- | --- |
+| `53154297261` | `91c4cb4` | `completed` | `success` | `2027-01-01T14:57:38Z` *(double green: includes `pengvin-vk` `card::tests` & `host::tests` on Windows + Linux, `primary_shade_gfx11` build, opt-in `dstorage`/Windows controls)* |
 | `53151427499` | `86a20e1` | `completed` | `success` | `2027-01-01T14:33:13Z` *(double green: includes core WingVIn `v0.1.22` sync + `vram_low()` zero-overhead guard)* |
 | `52834587684` | `9d8c8c9` | `completed` | `success` | `2026-12-30` *(double green: includes `v0.1.21` sync, `handheld_low_tests`, `host::tests` on Linux, `ProfileMode::Off` guard)* |
 | `52701202972` | `b7b9ed9` | `completed` | `success` | `2026-12-30T07:14:09Z` *(double green: includes `concurrent_insert_and_trim_keep_counters_exact` on both OSes & `card::tests` on Linux)* |

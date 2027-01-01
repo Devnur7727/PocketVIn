@@ -79,6 +79,7 @@ pub mod texture_records;
 pub mod title_fixes;
 pub mod title_frees;
 pub mod title_guards;
+pub mod title_opt;
 pub mod transient_pages;
 pub mod tree_handoff;
 pub mod tupdate;
