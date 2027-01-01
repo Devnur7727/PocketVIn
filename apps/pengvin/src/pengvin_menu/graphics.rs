@@ -288,7 +288,7 @@ pub(super) fn applied(key: &str) -> Option<Option<toml::Value>> {
 }
 
 pub(super) fn apply_live(key: &'static str, value: Option<&toml::Value>) {
-    if matches!(key, "display.hud_placement" | "display.cutscenes" | "display.phone_navigation" | "title.achievement_popups" | "input.controller_icons" | "audio.mute" | "input.mouse_invert_y" | "input.mouse_in_window" | "input.background_gamepad" | "input.nintendo_by_label") || key.starts_with("input.buttons.") {
+    if matches!(key, "display.hud_placement" | "display.cutscenes" | "display.phone_navigation" | "title.achievement_popups" | "input.controller_icons" | "audio.mute" | "input.mouse_invert_y" | "input.full_vibration" | "input.mouse_in_window" | "input.background_gamepad" | "input.nintendo_by_label") || key.starts_with("input.buttons.") {
         if let Ok(mut applied) = APPLIED.lock() {
             applied.insert(key, value.cloned());
         }
@@ -312,6 +312,11 @@ pub(super) fn apply_live(key: &'static str, value: Option<&toml::Value>) {
         }
         "display.phone_navigation" => pengvin_game::phone_navigation::set_enabled(on),
         "input.mouse_invert_y" => rico::mouse_tune::invert_y(on),
+        "input.full_vibration" => {
+            let on = value.and_then(toml::Value::as_bool) != Some(false);
+            pengvin_game::haptics::motors::set_enabled(on);
+            pengvin_linux::input::steam::grips::set_enabled(on);
+        }
         #[cfg(windows)]
         "input.mouse_in_window" => pengvin_win32::window::keep_pointer(value.and_then(toml::Value::as_bool) != Some(false)),
         "input.vehicle_camera_centers" => rico::mouse_tune::vehicle_centers(value.and_then(toml::Value::as_bool) != Some(false)),

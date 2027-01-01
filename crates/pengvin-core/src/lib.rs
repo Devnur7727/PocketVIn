@@ -21,3 +21,4 @@ pub mod random;
 pub mod save_picker;
 pub mod switch;
 pub mod mesa;
+pub mod vibration;

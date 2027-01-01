@@ -10,7 +10,7 @@ use crate::winapi::{
     self, CONTEXT, EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_CONTINUE_EXECUTION,
     EXCEPTION_CONTINUE_SEARCH, EXCEPTION_FLT_DENORMAL_OPERAND, EXCEPTION_FLT_DIVIDE_BY_ZERO,
     EXCEPTION_FLT_INEXACT_RESULT, EXCEPTION_FLT_INVALID_OPERATION, EXCEPTION_FLT_OVERFLOW,
-    EXCEPTION_FLT_STACK_CHECK, EXCEPTION_FLT_UNDERFLOW, EXCEPTION_ILLEGAL_INSTRUCTION,
+    EXCEPTION_FLT_STACK_CHECK, EXCEPTION_FLT_UNDERFLOW, EXCEPTION_GUARD_PAGE, EXCEPTION_ILLEGAL_INSTRUCTION,
     EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_POINTERS, EXCEPTION_RECORD, EXCEPTION_SINGLE_STEP,
 };
 
@@ -64,6 +64,7 @@ fn code_bit(code: u32) -> u64 {
         | EXCEPTION_FLT_STACK_CHECK
         | EXCEPTION_FLT_UNDERFLOW
         | EXCEPTION_INT_DIVIDE_BY_ZERO => 1 << 4,
+        EXCEPTION_GUARD_PAGE | EXCEPTION_IN_PAGE_ERROR => 1 << 6,
         _ => 1 << 5,
     }
 }
@@ -192,6 +193,25 @@ pub fn alternate_stack() -> Result<(), String> {
     Ok(())
 }
 
+/// `STATUS_IN_PAGE_ERROR`: a page of a file that could not be read in.
+const EXCEPTION_IN_PAGE_ERROR: u32 = 0xC000_0006;
+
+/// Windows takes the guard off a page at its first touch. Where a guarded copy met the end of another thread's stack, that
+/// thread needs it to let the stack grow.
+fn put_guard_back(at: usize) {
+    let mut info = winapi::MEMORY_BASIC_INFORMATION::default();
+    let mut old = 0;
+    // SAFETY: a query, and a change of protection of the one page whose guard our read took.
+    unsafe {
+        if winapi::VirtualQuery(at as *const _, &mut info, size_of::<winapi::MEMORY_BASIC_INFORMATION>()) != 0
+            && info.State == winapi::MEM_COMMIT
+            && info.Protect & (winapi::PAGE_GUARD | winapi::PAGE_NOACCESS) == 0
+        {
+            winapi::VirtualProtect((at & !0xfff) as *mut _, 0x1000, info.Protect | winapi::PAGE_GUARD, &mut old);
+        }
+    }
+}
+
 const REGIONS: usize = 128;
 static REGION_TABLE: [[AtomicUsize; 4]; REGIONS] =
     [const { [const { AtomicUsize::new(0) }; 4] }; REGIONS];
@@ -276,7 +296,7 @@ unsafe fn guarded(code: u32, record: &EXCEPTION_RECORD, ctx: &mut CONTEXT) -> bo
         }
         return ours;
     }
-    if code != EXCEPTION_ACCESS_VIOLATION {
+    if !matches!(code, EXCEPTION_ACCESS_VIOLATION | EXCEPTION_GUARD_PAGE | EXCEPTION_IN_PAGE_ERROR) {
         return false;
     }
     let at = ctx.Rip as usize;
@@ -287,6 +307,10 @@ unsafe fn guarded(code: u32, record: &EXCEPTION_RECORD, ctx: &mut CONTEXT) -> bo
         0
     };
     let [start, end, exit] = OWN.get();
+    let ours = start != 0 && (start..end).contains(&at) || regions().any(|r| (r.start..r.end).contains(&at));
+    if code == EXCEPTION_GUARD_PAGE && ours {
+        put_guard_back(fault_addr);
+    }
     if start != 0 && (start..end).contains(&at) {
         let err = if is_write { 2 } else { 0 };
         TOOK.set([at, fault_addr, err]);
@@ -508,7 +532,7 @@ fn register_guarded_regions() {
         REGION_TABLE[i][0].store(start, Ordering::Release);
     }
     ASKED[Order::Guarded as usize].store(
-        code_bit(EXCEPTION_ACCESS_VIOLATION) | code_bit(EXCEPTION_BREAKPOINT),
+        code_bit(EXCEPTION_ACCESS_VIOLATION) | code_bit(EXCEPTION_GUARD_PAGE) | code_bit(EXCEPTION_BREAKPOINT),
         Ordering::Release,
     );
     CONSUMERS[Order::Guarded as usize].store(guarded as *const () as usize, Ordering::Release);
@@ -628,5 +652,31 @@ pub(crate) unsafe fn swap(at: usize, old: &[u8; 32], new: &[u8; 32]) -> Option<b
     match unsafe { pengvin_linux_guarded_swap(at as *mut u8, old.as_ptr(), new.as_ptr()) } {
         0 => None,
         swapped => Some(swapped == 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A read that meets the guard page of a stack fails like any other, and the guard stands again after it.
+    #[test]
+    fn a_guard_page_ends_a_guarded_read() {
+        // SAFETY: two pages of our own; the second gets a guard as a stack's end has.
+        unsafe {
+            let at = winapi::VirtualAlloc(std::ptr::null_mut(), 0x2000, winapi::MEM_COMMIT | winapi::MEM_RESERVE, winapi::PAGE_READWRITE) as usize;
+            assert_ne!(at, 0);
+            let mut old = 0;
+            assert_ne!(winapi::VirtualProtect((at + 0x1000) as *mut _, 0x1000, winapi::PAGE_READWRITE | winapi::PAGE_GUARD, &mut old), 0);
+            for _ in 0..3 {
+                let mut out = [0u8; 64];
+                assert!(read(at + 0xfc0, &mut out));
+                assert!(!read(at + 0xfe0, &mut out));
+                assert!(!read(at + 0x1000, &mut out));
+            }
+            let mut info = winapi::MEMORY_BASIC_INFORMATION::default();
+            assert_ne!(winapi::VirtualQuery((at + 0x1000) as *const _, &mut info, size_of::<winapi::MEMORY_BASIC_INFORMATION>()), 0);
+            assert_eq!(info.Protect, winapi::PAGE_READWRITE | winapi::PAGE_GUARD);
+        }
     }
 }

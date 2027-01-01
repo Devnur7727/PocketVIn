@@ -2138,6 +2138,7 @@ pub fn rumble_strength() -> crate::settings::RumbleStrength {
 /// Updates controller rumble motor strength live.
 pub fn set_rumble_strength(strength: crate::settings::RumbleStrength) {
     RUMBLE_STRENGTH.store(strength.get().to_bits(), Ordering::Relaxed);
+    pengvin_core::vibration::set_strength(strength.get());
 }
 
 // Keep both motors and their owner in one publication. Zero means empty, one in
@@ -3325,10 +3326,14 @@ fn merge_rumble(title: (u16, u16), mods: (u16, u16), strength: f32) -> (u16, u16
 /// levels, so a mod's pulse starts and stops without the title asking again.
 #[derive(Default)]
 struct Shaking {
+    /// The player's strength as last used: a change reaches motors that run, too.
+    strength: f32,
     owner: Option<u64>,
     /// Only this pad gets the title's motor effects through the grip stream.
     grips: Option<u64>,
     title: (u16, u16),
+    /// The track that other pads play as sound, for these motors.
+    track: (u16, u16),
     mods: [(u16, u16); PADS],
     sent: [Option<(u64, (u16, u16))>; PADS],
 }
@@ -3336,7 +3341,11 @@ struct Shaking {
 impl Shaking {
     /// Levels for `slot`'s motors now.
     fn levels(&self, slot: usize, id: u64, strength: f32) -> (u16, u16) {
-        let title = if self.grips == Some(id) || strength == 0.0 { (0, 0) } else { self.title };
+        let title = if self.grips == Some(id) || strength == 0.0 {
+            (0, 0)
+        } else {
+            merge_rumble(self.title, self.track, strength)
+        };
         merge_rumble(title, self.mods[slot], strength)
     }
 
@@ -3421,6 +3430,7 @@ mod x11_host {
         in_hand: InHand,
         rumble: Rumble,
         shaking: Shaking,
+        motors: pengvin_game::haptics::motors::Motors,
         results_nav: ResultsNav,
         benchmark_input: BenchmarkInputLatch,
         mark_held: bool,
@@ -3757,13 +3767,18 @@ mod x11_host {
             } else {
                 None
             };
+            let others = owner.is_some() && self.pad_slots.iter().flatten().any(|&id| Some(id) != grips);
+            let track = self.motors.poll(others && rumble_strength().get() > 0.0);
+            let moved = self.shaking.track != track;
+            self.shaking.track = track;
             let changed = self.shaking.grips != grips;
             if changed {
                 self.shaking.grips = grips;
                 pengvin_linux::input::steam::grips::set_motors(grips.map_or((0, 0), |_| self.shaking.title));
             }
-            if mods.is_some() || changed {
-                let strength = rumble_strength().get();
+            let strength = rumble_strength().get();
+            let turned = std::mem::replace(&mut self.shaking.strength, strength) != strength;
+            if mods.is_some() || changed || moved || turned {
                 let (rumble, pads) = (&mut self.rumble, &mut self.pads);
                 let send = |slot, id, levels: (u16, u16)| {
                     let sent = rumble.request(slot, id, levels, owner);

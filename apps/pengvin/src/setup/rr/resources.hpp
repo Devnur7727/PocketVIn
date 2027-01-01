@@ -223,6 +223,14 @@ inline bool clears(const Pipeline &pass) {
            b[0].type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && b[1].space == DXIL_SPV_RESOURCE_CLASS_CBV;
 }
 
+// Told before each pass, so that the report of a card that stands names the pass: its place in the filter, or 200 and more
+// for those around it.
+using Told = void (*)(VkCommandBuffer, u32);
+inline Told told{};
+inline void tell(VkCommandBuffer cmd, u32 pass) {
+    if (told) told(cmd, pass);
+}
+
 struct Commands {
     std::vector<Copy> copies;
     std::vector<Dispatch> dispatches;
@@ -269,6 +277,7 @@ struct Commands {
             else if (!job.beside && (!job.clears || !last->clears || job.resources != last->resources))
                 passBarrier(cmd);
             last = &job;
+            tell(cmd, u32(&job - dispatches.data()));
             descriptors.bind(cmd, push, *job.pass);
             dispatch();
         };

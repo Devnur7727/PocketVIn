@@ -21,6 +21,10 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail, ensure};
 use pengvin_core::paths;
 
+/// The built-in mods the mods folder has been given once.
+#[cfg(windows)]
+const STOCKED: &str = ".pengvin/built-in.txt";
+
 /// How a mod sits in a mods folder.
 pub enum Form {
     /// A package folder `<mods>/<id>/` holding the library and `extras` from the mod's source
@@ -65,7 +69,7 @@ macro_rules! library {
     };
 }
 
-pub static SPECS: [Spec; 6] = [
+pub static SPECS: [Spec; 7] = [
     Spec {
         id: "cheat-menu",
         name: "Cheat Menu",
@@ -168,6 +172,23 @@ pub static SPECS: [Spec; 6] = [
         on_nightly: false,
         form: Form::Package { extras: &["mod.toml", "icon.png"] },
     },
+    Spec {
+        id: "vise",
+        name: "VISE",
+        author: "letilav0",
+        description: "VI Script Extender native host with Luau 0.748 runtime, VISE Menu, VFS/texture overrides, ViceHook bridge, and Windows .asi plugin support.",
+        icon: include_bytes!("../../../mods/vise/icon.svg"),
+        package: "vise",
+        library: library!("libvise.so", "vise.dll"),
+        artifact: library!("libvise.so", "vise.dll"),
+        folder: "mods/vise",
+        depends: &["crates/pengvin-mod", "mods/vise-bridge", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo"],
+        cxx: true,
+        build_check: None,
+        legacy_package: None,
+        on_nightly: false,
+        form: Form::Package { extras: &["mod.toml", "icon.svg", "README.md", "menu", "profiles", "scripts"] },
+    },
 ];
 
 /// The file in a package folder that marks the package as PengVIn's build of the mod.
@@ -180,6 +201,11 @@ pub fn spec(id: &str) -> Option<&'static Spec> {
 /// The mods this system can have.
 pub fn offered() -> impl Iterator<Item = &'static Spec> {
     SPECS.iter()
+}
+
+/// What a mark names a library by; `None` when the file cannot be read.
+fn fingerprint(library: &Path) -> Option<String> {
+    fs::read(library).ok().map(|bytes| blake3::hash(&bytes).to_hex().to_string())
 }
 
 impl Spec {
@@ -222,9 +248,19 @@ impl Spec {
         let folder = mods.join(self.id);
         match folder.symlink_metadata() {
             Err(why) => why.kind() == io::ErrorKind::NotFound && !self.loose(mods),
-            Ok(meta) => meta.is_dir() && (folder.join(MARK).is_file()
-                || self.legacy_package.is_some_and(|owns| owns(&folder))),
+            Ok(meta) => meta.is_dir() && match fs::read_to_string(folder.join(MARK)) {
+                Ok(placed) => self.still_there(&folder, placed.trim()),
+                Err(_) => self.legacy_package.is_some_and(|owns| owns(&folder)),
+            },
         }
+    }
+
+    /// Whether the library in the package folder `folder` is the one PengVIn put there, `placed` being
+    /// what its mark names. Another project's installer can put its own build over PengVIn's (ReVISE
+    /// takes VISE's place) and leave the mark. A mark that names nothing is one from before marks did,
+    /// or of a copy that was cut short.
+    fn still_there(&self, folder: &Path, placed: &str) -> bool {
+        placed.is_empty() || fingerprint(&folder.join(self.library)).is_none_or(|now| now == placed)
     }
 
     /// Takes the files it put into `mods` out of it, and leaves its data and its switch.
@@ -235,17 +271,7 @@ impl Spec {
         }
         let folder = mods.join(self.id);
         for name in std::iter::once(self.library).chain(extras.iter().copied()) {
-            let file = folder.join(name);
-            if file.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-                fs::remove_dir_all(&file).with_context(|| file.display().to_string())?;
-                continue;
-            }
-            match fs::remove_file(&file) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    return Err(error).with_context(|| file.display().to_string());
-                }
-                _ => {}
-            }
+            remove_extra(&folder.join(name))?;
         }
         // Left there, still marked as PengVIn's, if something else is in it.
         let only_mark = fs::read_dir(&folder).into_iter().flatten().all(|entry| entry.is_ok_and(|entry| entry.file_name() == MARK));
@@ -503,14 +529,7 @@ impl Source {
         let Form::Package { extras } = spec.form;
         for extra in extras {
             let from = self.folder(spec).join(extra);
-            if from.is_file() {
-                fs::copy(&from, partial.join(extra)).with_context(|| from.display().to_string())?;
-            } else if from.is_dir() {
-                fs::create_dir_all(partial.join(extra))?;
-                for file in fs::read_dir(&from)?.flatten().filter(|file| file.path().is_file()) {
-                    fs::copy(file.path(), partial.join(extra).join(file.file_name())).with_context(|| from.display().to_string())?;
-                }
-            }
+            copy_extra(&from, &partial.join(extra), false)?;
         }
         let kept = folder.join(key);
         let _ = fs::remove_dir_all(&kept);
@@ -548,15 +567,11 @@ impl Source {
         copy_over(&built.library, &dest.join(spec.library))?;
         for extra in extras {
             let from = built.extras.join(extra);
-            if from.is_file() {
-                copy_over(&from, &dest.join(extra))?;
-            } else if from.is_dir() {
-                // A folder of the mod's own files, flat.
-                fs::create_dir_all(dest.join(extra)).with_context(|| dest.join(extra).display().to_string())?;
-                for file in fs::read_dir(&from).with_context(|| from.display().to_string())?.flatten().filter(|file| file.path().is_file()) {
-                    copy_over(&file.path(), &dest.join(extra).join(file.file_name()))?;
-                }
-            }
+            copy_extra(&from, &dest.join(extra), true)?;
+        }
+        // Last, so a copy that was cut short is still PengVIn's to repair.
+        if let Some(placed) = fingerprint(&dest.join(spec.library)) {
+            fs::write(&mark, placed).with_context(|| mark.display().to_string())?;
         }
         if spec.on_nightly {
             spec.follow_channel(mods, self.nightly)?;
@@ -637,10 +652,94 @@ fn copy_over(from: &Path, to: &Path) -> Result<()> {
         return Ok(());
     }
     let folder = to.parent().context("the destination's folder")?;
+    fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
     let mut partial = tempfile::NamedTempFile::new_in(folder)?;
     io::copy(&mut File::open(from)?, partial.as_file_mut())?;
     partial.persist(to).with_context(|| to.display().to_string())?;
     Ok(())
+}
+
+/// Copies an `extra` entry (regular file or directory tree) from `from` to `to`. Missing sources are ignored.
+fn copy_extra(from: &Path, to: &Path, atomic: bool) -> Result<()> {
+    let Ok(meta) = fs::symlink_metadata(from) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_file() {
+        if atomic {
+            copy_over(from, to)?;
+        } else {
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).with_context(|| parent.display().to_string())?;
+            }
+            fs::copy(from, to).with_context(|| from.display().to_string())?;
+        }
+        return Ok(());
+    }
+    if meta.is_dir() {
+        fs::create_dir_all(to).with_context(|| to.display().to_string())?;
+        for entry in fs::read_dir(from).with_context(|| from.display().to_string())? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|s| s.starts_with('.')) {
+                continue;
+            }
+            copy_extra(&entry.path(), &to.join(name), atomic)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes an installed `extra` entry (file or directory tree), ignoring `NotFound`.
+fn remove_extra(path: &Path) -> Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| path.display().to_string()),
+    };
+    if meta.is_dir() {
+        fs::remove_dir_all(path).with_context(|| path.display().to_string())?;
+    } else {
+        fs::remove_file(path).with_context(|| path.display().to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn same_extra(from: &Path, to: &Path) -> bool {
+    let Ok(src_meta) = fs::symlink_metadata(from) else {
+        return true;
+    };
+    if src_meta.file_type().is_symlink() {
+        return true;
+    }
+    if src_meta.is_file() {
+        return match fs::metadata(to) {
+            Ok(dst_meta) => dst_meta.is_file() && src_meta.len() == dst_meta.len() && fs::read(from).ok() == fs::read(to).ok(),
+            Err(_) => false,
+        };
+    }
+    if src_meta.is_dir() {
+        if !to.is_dir() {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(from) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|s| s.starts_with('.')) {
+                continue;
+            }
+            if !same_extra(&entry.path(), &to.join(name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    true
 }
 
 /// What `pengvin install` does with these mods, built from `source` (the installer's checkout),
@@ -706,22 +805,30 @@ pub fn install(source: &Source, folders: &[PathBuf], adopt: Option<&Path>) {
 
 /// What `install` does elsewhere, on Windows at every start, from the ready-made mods of the package: a mod that is
 /// switched on, or is in the mods folder `mods`, gets the package's build, so the ones on by default are there from the
-/// first start and an update of the package reaches the copies in use.
+/// first start and an update of the package reaches the copies in use. The mods folder beside the program gets every
+/// one of them once, switched off: one the player takes out stays out.
 #[cfg(windows)]
 pub fn install_ready(mods: &Path) {
     let Ok(source) = Source::of_running() else { return };
-    let same = |a: &Path, b: &Path| match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.len() == y.len() && fs::read(a).ok() == fs::read(b).ok(),
-        (Err(_), _) => true,
-        _ => false,
-    };
+    install_ready_from(&source, mods, mods == paths::mods());
+}
+
+#[cfg(windows)]
+fn install_ready_from(source: &Source, mods: &Path, fill: bool) {
+    let list = mods.join(STOCKED);
+    let mut stocked: Vec<String> = fs::read_to_string(&list).unwrap_or_default().lines().map(str::to_owned).collect();
+    let before = stocked.len();
     for spec in &SPECS {
-        if !source.has(spec) || !(spec.switched_on(mods, source.nightly) || spec.present(mods)) || !spec.ours(mods) {
+        let first = fill && !stocked.iter().any(|id| id == spec.id);
+        if !source.has(spec) || !(first || spec.switched_on(mods, source.nightly) || spec.present(mods)) || !spec.ours(mods) {
             continue;
+        }
+        if first {
+            stocked.push(spec.id.to_owned());
         }
         let Form::Package { extras } = spec.form;
         let (from, to) = (source.folder(spec), mods.join(spec.id));
-        if std::iter::once(spec.library).chain(extras.iter().copied()).all(|file| same(&from.join(file), &to.join(file))) {
+        if std::iter::once(spec.library).chain(extras.iter().copied()).all(|file| same_extra(&from.join(file), &to.join(file))) {
             continue;
         }
         let placed = source.build(spec, None).and_then(|built| source.place(spec, &built, mods));
@@ -729,6 +836,11 @@ pub fn install_ready(mods: &Path) {
             Ok(()) => tracing::info!(id = spec.id, "mods: the package's build put in the mods folder"),
             Err(why) => tracing::warn!(id = spec.id, "mods: the package's build could not be put in the mods folder: {why:#}"),
         }
+    }
+    if stocked.len() != before
+        && let Err(why) = fs::create_dir_all(mods.join(".pengvin")).and_then(|()| fs::write(&list, stocked.join("\n")))
+    {
+        tracing::warn!("mods: the list of built-in mods put in the mods folder could not be written: {why}");
     }
 }
 
@@ -872,8 +984,10 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let root = home.path().join("build");
             for id in ids {
-                let folder = root.join(spec(id).unwrap().folder);
+                let s = spec(id).unwrap();
+                let folder = root.join(s.folder);
                 write(&folder.join("Cargo.toml"), "[package]\n");
+                write(&folder.join(s.library), "built\n");
                 write(&folder.join("mod.toml"), "id\n");
             }
             write(&root.join("Cargo.lock"), "lock\n");
@@ -934,26 +1048,55 @@ mod tests {
     }
 
     #[test]
-    fn a_package_pengvin_did_not_build_is_neither_replaced_nor_removed() {
+    fn another_build_put_over_pengvins_is_left_alone_until_it_is_taken_out() {
+        let vw = spec("villain-wear").unwrap();
         let checkout = Checkout::new(&["villain-wear"]);
         let adopt = checkout.home.path().join("old-target");
-        write(&adopt.join("libvillain_wear.so"), "PengVIn's build");
+        write(&adopt.join(vw.artifact), "PengVIn's build");
+        save_enabled_override(&checkout.mods, "villain-wear", true).unwrap();
+        checkout.install(Some(&adopt));
+        let folder = checkout.mods.join("villain-wear");
+        assert!(folder.join(MARK).is_file() && vw.ours(&checkout.mods));
+
+        // An installer that copies its files over and knows nothing of the mark.
+        write(&folder.join(vw.library), "their build");
+        checkout.install(None);
+        assert!(!vw.ours(&checkout.mods));
+        assert_eq!(read(&folder.join(vw.library)).as_deref(), Some("their build"));
+
+        // Taken out, PengVIn's comes back.
+        fs::remove_dir_all(&folder).unwrap();
+        checkout.install(None);
+        assert_eq!(read(&folder.join(vw.library)).as_deref(), Some("PengVIn's build"));
+
+        // A mark from before it named the build.
+        write(&folder.join(MARK), "");
+        assert!(vw.ours(&checkout.mods));
+    }
+
+    #[test]
+    fn a_package_pengvin_did_not_build_is_neither_replaced_nor_removed() {
+        let vw = spec("villain-wear").unwrap();
+        let lib = vw.library;
+        let checkout = Checkout::new(&["villain-wear"]);
+        let adopt = checkout.home.path().join("old-target");
+        write(&adopt.join(vw.artifact), "PengVIn's build");
         // A player's own build, switched on, beside a folder that wants PengVIn's.
         let theirs = checkout.mods.join("villain-wear");
-        write(&theirs.join("libvillain_wear.so"), "their build");
+        write(&theirs.join(lib), "their build");
         write(&theirs.join("mod.toml"), "theirs\n");
         save_enabled_override(&checkout.mods, "villain-wear", true).unwrap();
         save_enabled_override(&checkout.other, "villain-wear", true).unwrap();
 
         checkout.install(Some(&adopt));
 
-        assert_eq!(read(&theirs.join("libvillain_wear.so")).as_deref(), Some("their build"));
+        assert_eq!(read(&theirs.join(lib)).as_deref(), Some("their build"));
         assert_eq!(read(&theirs.join("mod.toml")).as_deref(), Some("theirs\n"));
         assert!(!theirs.join(MARK).exists());
-        assert_eq!(read(&checkout.other.join("villain-wear/libvillain_wear.so")).as_deref(), Some("PengVIn's build"));
+        assert_eq!(read(&checkout.other.join("villain-wear").join(lib)).as_deref(), Some("PengVIn's build"));
         let source = &checkout.source;
-        let built = Built::kept(spec("villain-wear").unwrap(), checkout.kept("villain-wear").remove(0));
-        assert!(source.place(spec("villain-wear").unwrap(), &built, &checkout.mods).is_err(), "nor by the Mods page");
+        let built = Built::kept(vw, checkout.kept("villain-wear").remove(0));
+        assert!(source.place(vw, &built, &checkout.mods).is_err(), "nor by the Mods page");
 
         // Switched off, with no build kept for the source it is at now.
         save_enabled_override(&checkout.mods, "villain-wear", false).unwrap();
@@ -961,8 +1104,55 @@ mod tests {
         checkout.change("villain-wear");
         checkout.install(None);
 
-        assert_eq!(read(&theirs.join("libvillain_wear.so")).as_deref(), Some("their build"));
+        assert_eq!(read(&theirs.join(lib)).as_deref(), Some("their build"));
         assert_eq!(read(&theirs.join("mod.toml")).as_deref(), Some("theirs\n"));
         assert!(!checkout.other.join("villain-wear").exists(), "PengVIn's own build leaves");
+    }
+
+    #[test]
+    fn recursive_package_extras_copy_compare_and_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        write(&src.join("scripts/lib/ui.luau"), "return {}\n");
+        write(&src.join("profiles/1.0.2.1.json"), "{}\n");
+        write(&src.join("mod.toml"), "name = \"VISE\"\n");
+
+        copy_extra(&src.join("scripts"), &dst.join("scripts"), true).unwrap();
+        copy_extra(&src.join("profiles"), &dst.join("profiles"), true).unwrap();
+        copy_extra(&src.join("mod.toml"), &dst.join("mod.toml"), true).unwrap();
+
+        assert_eq!(read(&dst.join("scripts/lib/ui.luau")).as_deref(), Some("return {}\n"));
+        assert_eq!(read(&dst.join("profiles/1.0.2.1.json")).as_deref(), Some("{}\n"));
+        #[cfg(windows)]
+        {
+            assert!(same_extra(&src.join("scripts"), &dst.join("scripts")));
+            write(&dst.join("scripts/lib/ui.luau"), "changed\n");
+            assert!(!same_extra(&src.join("scripts"), &dst.join("scripts")));
+        }
+
+        remove_extra(&dst.join("scripts")).unwrap();
+        assert!(!dst.join("scripts").exists());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_mods_folder_gets_each_built_in_mod_once() {
+        let home = tempfile::tempdir().unwrap();
+        let (root, mods) = (home.path().join("built-in"), home.path().join("mods"));
+        let source = Source { target: root.clone(), root, profile: String::new(), store: None, nightly: false };
+        let Form::Package { extras } = SPECS[0].form;
+        for file in std::iter::once(SPECS[0].library).chain(extras.iter().copied()) {
+            write(&source.folder(&SPECS[0]).join(file), "enabled = false\n");
+        }
+
+        install_ready_from(&source, &mods, false);
+        assert!(!SPECS[0].present(&mods), "a folder of the player's own is left as it is");
+        install_ready_from(&source, &mods, true);
+        assert!(SPECS[0].present(&mods) && !SPECS[0].switched_on(&mods, false));
+
+        fs::remove_dir_all(mods.join(SPECS[0].id)).unwrap();
+        install_ready_from(&source, &mods, true);
+        assert!(!SPECS[0].present(&mods), "one the player took out stays out");
     }
 }

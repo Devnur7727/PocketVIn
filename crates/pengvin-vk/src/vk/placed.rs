@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use super::ffi::*;
 
-/// Mappings refused before no more are tried.
+/// Mappings refused in a row before none is tried for a moment.
 const REFUSED_AT_MOST: u32 = 3;
 static REFUSED: AtomicU32 = AtomicU32::new(0);
+static LAST_REFUSED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+const REST: std::time::Duration = std::time::Duration::from_millis(500);
 
 thread_local! {
     static WHOLE: Cell<Option<usize>> = const { Cell::new(None) };
@@ -51,10 +53,22 @@ pub(super) fn wanted() -> Option<usize> {
 /// 94.56 MiB where only so much is free (`notes/win/cardsize.py`).
 const WHOLE_UNIT: u64 = 1 << 20;
 
+/// Refusals come together while the PC is short of memory, and pass: after some in a row none is asked for until
+/// [`REST`] is over. Given up for good, every later pool lay in RAM and on the card as well.
+fn resting() -> bool {
+    REFUSED.load(Ordering::Relaxed) >= REFUSED_AT_MOST
+        && LAST_REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some_and(|at| at.elapsed() < REST)
+}
+
+fn refused() {
+    *LAST_REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+    REFUSED.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Whether the pool of `bytes` being made may be such memory.
 pub(crate) fn takes(bytes: u64) -> bool {
     WHOLE.get().is_some()
-        && bytes.is_multiple_of(WHOLE_UNIT) && REFUSED.load(Ordering::Relaxed) < REFUSED_AT_MOST && super::host::arena_card_pools().takes(if SMALL.get() { bytes.max(super::host::WHOLE_LEAST) } else { bytes })
+        && bytes.is_multiple_of(WHOLE_UNIT) && !resting() && super::host::arena_card_pools().takes(if SMALL.get() { bytes.max(super::host::WHOLE_LEAST) } else { bytes })
 }
 
 /// What makes such memory: plain allocations of `kind`, which the driver maps.
@@ -105,10 +119,11 @@ impl Maker {
         match made {
             Ok(memory) => {
                 LANDED.set(true);
+                REFUSED.store(0, Ordering::Relaxed);
                 Ok(Memory::new(memory, at, len))
             }
             Err(why) => {
-                REFUSED.fetch_add(1, Ordering::Relaxed);
+                refused();
                 tracing::warn!(at = format_args!("{at:#x}"), mb = bytes >> 20, %why, failed, "no card memory at the title's address");
                 Err(failed)
             }

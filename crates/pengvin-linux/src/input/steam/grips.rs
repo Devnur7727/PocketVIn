@@ -2,6 +2,7 @@
 //! identified controller. Never change its input mode or touch the trackpads.
 
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -9,6 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use super::File;
 use super::{Report, SteamClient};
 use crate::input::pad;
 use crate::thread::{self, Class};
@@ -93,6 +96,7 @@ pub fn submit(left: &[f32], right: &[f32]) {
 // Steam describes the real controller behind each 28de:11ff virtual pad.
 // Its PID can be 1302 even through a receiver. It does not identify which
 // Puck interface to write, so also require exactly one reporting interface.
+#[cfg(unix)]
 fn matches_slot(info: &str, wanted: u32) -> bool {
     let mut slots = info.split("[slot ").skip(1).filter_map(|section| {
         let (number, fields) = section.split_once(']')?;
@@ -113,6 +117,13 @@ fn matches_slot(info: &str, wanted: u32) -> bool {
         && slots.next().is_none()
 }
 
+/// On Windows `Controllers::steam_grips` has seen to it.
+#[cfg(windows)]
+fn paired(_wanted: u32) -> bool {
+    true
+}
+
+#[cfg(unix)]
 fn paired(wanted: u32) -> bool {
     let Some(home) = std::env::home_dir() else {
         return false;

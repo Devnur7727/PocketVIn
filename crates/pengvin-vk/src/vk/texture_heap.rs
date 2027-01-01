@@ -171,7 +171,7 @@ impl TextureHeap {
         let room = match *cache {
             Some(sample) if sample.heap == heap && sample.at.elapsed() < BUDGET_CACHE_TTL => sample.room,
             _ => {
-                let room = self.ctx.residency(heap);
+                let room = if cfg!(windows) { self.ctx.texture_room(heap) } else { self.ctx.residency(heap) };
                 *cache = Some(BudgetSample { heap, at: Instant::now(), room });
                 room
             }

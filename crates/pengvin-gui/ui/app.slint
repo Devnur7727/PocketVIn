@@ -4,7 +4,7 @@ export { GraphicsImpact, GraphicsPicture, GraphicsHelp }
 import { Ink, Motion, Modal, Theme, Tone, Locale, Pressable, Glyph, Action, Button, ActionKind, Card, Toggle, Select, ChoiceList, MenuCard, Slider, Pill, PillVariant, Icon, TextLink, MonoText, TextField, TextArea, PrimaryButton, Segmented, Row, Tab, IconButton, PageTitle, SectionTitle, BodyText, Caption } from "kit.slint";
 import { Optimizer, SetupChoice, GraphicsChange, TrialResult, OptimizerModal } from "optimizer.slint";
 export { Optimizer, SetupChoice, GraphicsChange, TrialResult }
-import { ModsPage, DropFolderModal, RemoveModsModal, Mods, ModEntry, RemovalChoice, ModSetting, ModSettingKind, StylePack, ModPack, KeroseneSettings, BlockKind, ReadmeBlock, ModPicture, BrowserMod, BrowserDep, BrowserStatus, BrowserSource } from "mods.slint";
+import { ModsPage, AddModsModal, DropFolderModal, RemoveModsModal, Mods, ModEntry, RemovalChoice, ModSetting, ModSettingKind, StylePack, ModPack, KeroseneSettings, BlockKind, ReadmeBlock, ModPicture, BrowserMod, BrowserDep, BrowserStatus, BrowserSource } from "mods.slint";
 export { Mods, ModEntry, RemovalChoice, ModSetting, ModSettingKind, StylePack, ModPack, KeroseneSettings, BlockKind, ReadmeBlock, ModPicture, BrowserMod, BrowserDep, BrowserStatus, BrowserSource }
 import { ScrollView, ListView } from "kit.slint";
 import { LogPane } from "log.slint";
@@ -1725,7 +1725,9 @@ component HomePage inherits Rectangle {
                 Rise { t: root.words;
                     HorizontalLayout { alignment: start; Wordmark { accessible-role: AccessibleRole.none; } }
                 }
-                Rectangle { height: Ink.space-5; }
+                Rectangle { height: Ink.space-2; }
+                Rise { t: root.words; HorizontalLayout { alignment: start; Caption { text: "WingVIn " + App.version; } } }
+                Rectangle { height: Ink.space-4; }
                 if App.preview != PreviewStage.none: Rise { t: root.actions; PreviewNote {} }
                 if App.preview != PreviewStage.none: Rectangle { height: Ink.space-3; }
                 if App.preparing && App.activity == Activity.playing: ShaderProgress { controls: true; }
@@ -5376,7 +5378,7 @@ export component AppWindow inherits FramedWindow {
         || (App.update-open && App.has-install && (App.update-offer != "" || App.restart-offered))
         || App.welcome-open || App.setup-open || Optimizer.opened || App.transfer-open
         || App.share-export-open || App.share-import-open
-        || App.fluxer-open || App.cleanup-open || Mods.drop-open || Mods.remove-open
+        || App.fluxer-open || App.cleanup-open || Mods.drop-open || Mods.add-open || Mods.remove-open
         || Reports.review-open || Reports.sheet-open;
     // A theme change fades the colours and art over from the theme before, in about half a second.
     // The launcher sets where a theme change fades from along with the theme; this only runs the fade.
@@ -5612,6 +5614,10 @@ export component AppWindow inherits FramedWindow {
             icon: "alert"; tone: Ink.warn; detail: Locale.t(App.message);
             VerticalLayout { alignment: center; IconButton { icon: "x"; quiet: true; accessible-label: Locale.t("Dismiss"); activate => { App.message = ""; } } }
         }
+    }
+    if Mods.add-open: AddModsModal {
+        cancel: Nav.cancel;
+        width: parent.width; height: parent.height;
     }
     if Mods.drop-open: DropFolderModal {
         cancel: Nav.cancel;

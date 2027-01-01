@@ -5,9 +5,9 @@ use super::context::VkContext;
 use super::ffi::*;
 use crate::um::SectionPage;
 
-pengvin_core::switch!(SHARE_TARGETS = "dev.gpu.share_targets", NvidiaAndNvk, Launch,
+pengvin_core::switch!(SHARE_TARGETS = "dev.gpu.share_targets", NvidiaAndWindows, Launch,
     "Render targets the title puts on the same pages of its transient pool share card memory too, on cards under 11 GiB, under 13 GiB on NVK, and under 20 GiB at 4K.");
-pengvin_core::switch!(SHARE_STORAGE = "dev.gpu.share_storage", NvidiaAndNvk, Launch,
+pengvin_core::switch!(SHARE_STORAGE = "dev.gpu.share_storage", NvidiaAndWindows, Launch,
     "Where render targets share card memory, the transient pool's compute textures do too.");
 pengvin_core::switch!(SHARE_ANY_CARD = "dev.gpu.share_any_card", Never, Launch,
     "Shares the transient pool's card memory on any card and at any resolution.");
@@ -71,7 +71,9 @@ pub fn on(ctx: &VkContext) -> bool {
         let heaps = &memory.memoryHeaps[..memory.memoryHeapCount as usize];
         let card = heaps.iter().filter(|heap| heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT != 0).map(|heap| heap.size).max().unwrap_or(0);
         let output = crate::frame::output();
-        let on = shares(card, output, ctx.driver_id == VK_DRIVER_ID_MESA_NVK);
+        // On Windows it costs nothing with room to spare (measured), and a full card is dearer than on Linux.
+        let always = cfg!(windows) && ctx.driver_id == VK_DRIVER_ID_MESA_RADV;
+        let on = always || shares(card, output, ctx.driver_id == VK_DRIVER_ID_MESA_NVK);
         tracing::info!(on, card_mb = card >> 20, ?output, "render targets of the title's transient pool share card memory");
         on
     })
@@ -331,11 +333,12 @@ fn allocate(ctx: &'static VkContext, bytes: u64, kind: u32) -> Option<VkDeviceMe
         memoryTypeIndex: kind,
     };
     let heap = ctx.memory_properties.memoryTypes[kind as usize].heapIndex;
-    let fits = || ctx.measured_heap(heap).is_none_or(|room| room.free >= bytes);
+    let fits = || ctx.texture_room(heap).is_none_or(|room| room.free >= bytes);
     if !fits() {
         crate::console_side::trim_heap(heap, true);
         super::memory::reclaim_card_spares();
-        if !fits() {
+        // On Windows a picture of its own is made on a full card all the same, and takes more of it.
+        if !cfg!(windows) && !fits() {
             static TOLD: std::sync::Once = std::sync::Once::new();
             TOLD.call_once(|| tracing::warn!(mb = bytes >> 20, "render targets: no card memory to share, each takes its own"));
             return None;

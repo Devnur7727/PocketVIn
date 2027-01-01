@@ -453,7 +453,7 @@ fn reclaim_vram_now() -> bool {
             break;
         }
     }
-    let freed = pager_vram::release_free_slabs(0, usize::MAX);
+    let freed = pager_vram::release_kept_slabs();
     reclaimed > 0 || freed > 0
 }
 

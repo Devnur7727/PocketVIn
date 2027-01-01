@@ -418,6 +418,8 @@ struct Table {
     /// The import of each `(pool, chunk offset)`.
     homes: HashMap<(u64, u64), VkDeviceMemory>,
     past: Option<Option<Instant>>,
+    /// The plan being made moves pages the card reads.
+    pressing: bool,
 }
 
 /// The chunk offset of a card home, which is a whole pool and stays in `Table::homes` while it lives.
@@ -547,6 +549,7 @@ impl Table {
             imports: HashMap::new(),
             homes: HashMap::new(),
             past: None,
+            pressing: false,
         }
     }
 
@@ -729,6 +732,7 @@ impl Table {
         };
         // The title's own RAM holds what the card wrote, so nothing is ever copied.
         let shared = card.shared();
+        self.pressing = batch.moving;
         let mut wanted: Vec<(u64, Option<PoolPage>, bool)> = Vec::new();
         let mut reclaimed: Vec<(u64, PoolPage)> = Vec::new();
         let mut demoting: Vec<(u64, PoolPage)> = Vec::new();
@@ -856,7 +860,9 @@ impl Table {
                 decided.insert(pool, (Some(piece), Vec::new()));
                 continue;
             }
-            let kept = self.shared.get(&pool).filter(|_| !renewed.contains(&pool));
+            // One that was read in place until now is bound to its own RAM, which is no copy on the card.
+            let left_place = self.in_place.get(&pool.pool).map(|made| Piece { memory: made.place.memory, offset: made.place.start + pool.offset });
+            let kept = self.shared.get(&pool).filter(|shared| !renewed.contains(&pool) && left_place != Some(shared.piece));
             let decision = decided.entry(pool).or_insert_with(|| match kept {
                 Some(shared) => (Some(shared.piece), shared.pages.iter().copied().collect()),
                 None => (None, Vec::new()),
@@ -947,9 +953,12 @@ impl Table {
     }
 
     fn piece(&mut self, card: &mut impl Card) -> Result<Piece, VkResult> {
+        // A chunk goes back only once all of it is free. At 4K 680 MB of 1344 lay free for good after the load, some in every chunk
+        // of 64 MB, while 1.5 GB of textures waited in RAM (30 Dec).
+        const CHUNK: u64 = if cfg!(all(windows, not(test))) { 8 << 20 } else { self::CHUNK };
         if self.free.is_empty() {
             let bytes = CHUNK.div_ceil(self.page) * self.page;
-            if !self.in_place.is_empty() && !card.room(bytes) {
+            if !self.in_place.is_empty() && !(if self.pressing { card.room_at_all(bytes) } else { card.room(bytes) }) {
                 return Err(VK_ERROR_OUT_OF_DEVICE_MEMORY);
             }
             match card.memory(bytes) {
@@ -1145,6 +1154,11 @@ pub trait Card {
     /// Whether the card has `bytes` to give title memory that can stay in RAM.
     fn room(&self, _bytes: u64) -> bool {
         true
+    }
+
+    /// As [`Self::room`], for memory that is read all the time: nothing is kept free for others.
+    fn room_at_all(&self, bytes: u64) -> bool {
+        self.room(bytes)
     }
 
     /// RAM of the driver's, or card memory, the arena's buffers take and the CPU maps, as a file.
@@ -1561,10 +1575,44 @@ impl<C: Card> Arena<C> {
         }
     }
 
+    /// As [`Self::pool_on_card`], with all its pages read in place until [`Self::to_card`].
+    pub(crate) fn pool_resting(&self, pool: u64, bytes: u64) -> bool {
+        let page = self.page;
+        match self.inner().table.in_place.get_mut(&pool) {
+            Some(made) if made.held == 0 && !made.freed => {
+                made.on_card = true;
+                made.ram = (0..bytes.div_ceil(page)).collect();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the card reads this page from the pool's RAM.
+    pub(super) fn reads_in_place(&self, page: PoolPage) -> bool {
+        self.inner().table.is_in_place(Some(page))
+    }
+
+    /// Runs `with` while `memory`, a pool's own, cannot go; false where it is gone.
+    pub(super) fn with_memory(&self, memory: VkDeviceMemory, with: impl FnOnce() -> bool) -> bool {
+        let inner = self.inner();
+        inner.slabs.iter().any(|slab| slab.own && slab.memory == memory) && with()
+    }
+
     /// The card reads `pages` (pools and offsets of whole pages in them) in place from here on.
-    pub(super) fn to_ram(
+    pub(super) fn to_ram(&self, pages: &[PoolPage], stopped: Stopped<'_>, on_commit: impl FnMut(&[Bind], u64)) -> Result<u64, VkResult> {
+        self.move_pages(pages, true, stopped, on_commit)
+    }
+
+    /// The card reads `pages` from copies in its own memory again.
+    pub(super) fn to_card(&self, pages: &[PoolPage], stopped: Stopped<'_>, on_commit: impl FnMut(&[Bind], u64)) -> Result<u64, VkResult> {
+        self.move_pages(pages, false, stopped, on_commit)
+    }
+
+    fn move_pages(
         &self,
         pages: &[PoolPage],
+        in_place: bool,
         stopped: Stopped<'_>,
         mut on_commit: impl FnMut(&[Bind], u64),
     ) -> Result<u64, VkResult> {
@@ -1577,7 +1625,8 @@ impl<C: Card> Arena<C> {
                 let Some(made) = table.in_place.get_mut(&pool.pool).filter(|made| made.on_card && !made.freed) else {
                     continue;
                 };
-                if !made.ram.insert(pool.offset / page) {
+                let number = pool.offset / page;
+                if !(if in_place { made.ram.insert(number) } else { made.ram.remove(&number) }) {
                     continue;
                 }
                 let Some(shared) = table.shared.get(&pool) else { continue };
@@ -1734,7 +1783,10 @@ impl<C: Card> Arena<C> {
         let binds = plan.binds(page);
         let behind_lanes = plan.behind_lanes;
         let copy_val = (!copies.is_empty()).then_some(*value + 1);
-        let bind_val = copy_val.unwrap_or(*value) + 1;
+        // On Windows the driver has an update of the addresses wait for the clock and signal its next value itself, two for a
+        // bind and one more for waits on other clocks: then the card does not wait for a chain of steps in the kernel.
+        let steps = if cfg!(all(windows, not(test))) { if behind_lanes || self.copies.is_some() { 3 } else { 2 } } else { 1 };
+        let bind_val = copy_val.unwrap_or(*value) + steps;
         let mut waits = Vec::new();
         if *value != 0 {
             waits.push((self.clock, *value));
@@ -3021,6 +3073,10 @@ impl Card for VkCard {
     fn room(&self, bytes: u64) -> bool {
         const KEPT: u64 = 1 << 30;
         super::VkContext::global().is_ok_and(|ctx| ctx.device_local_fits(self.memory_type, bytes + KEPT))
+    }
+
+    fn room_at_all(&self, bytes: u64) -> bool {
+        super::VkContext::global().is_ok_and(|ctx| ctx.device_local_fits(self.memory_type, bytes))
     }
 
     fn pool_memory(&mut self, bytes: u64, on_card: bool) -> Result<(VkDeviceMemory, Backing, Seen), VkResult> {
@@ -4576,6 +4632,33 @@ pub(super) mod tests {
         ctx.destroy_semaphore(lane);
         ctx.destroy_semaphore(gate);
         unsafe { arena.destroy() };
+    }
+
+    #[test]
+    fn a_page_read_in_place_gets_card_memory_when_it_comes_back() {
+        let (arena, card) = arena();
+        let place = Place { memory: 0xa11, start: 4 * PAGE, bytes: 8 * PAGE };
+        let page = PoolPage { pool: 7, offset: 2 * PAGE };
+        let in_ram = Piece { memory: place.memory, offset: place.start + page.offset };
+        arena.pool_in_place(page.pool, place, false);
+        assert!(arena.pool_resting(page.pool, place.bytes));
+        let show = |at: u64| {
+            let grants = vec![Grant { from: at, end: at + PAGE, pool: Some(page) }];
+            let batch = Batch { give: vec![(at, PAGE)], grants, ..Batch::default() };
+            arena.flush_with_commit(&batch, &all_lanes, |_, _| {}).unwrap();
+        };
+        show(PAGE);
+        show(5 * PAGE);
+        assert_eq!([PAGE, 5 * PAGE].map(|at| card.sent().page_at(at)), [Some(in_ram); 2]);
+
+        arena.to_card(&[page], &all_lanes, |_, _| {}).unwrap();
+
+        let [one, other] = [PAGE, 5 * PAGE].map(|at| card.sent().page_at(at).unwrap());
+        assert!(one == other && one.memory != place.memory, "both addresses read one copy on the card");
+        assert!(!arena.reads_in_place(page));
+
+        arena.to_ram(&[page], &all_lanes, |_, _| {}).unwrap();
+        assert_eq!([PAGE, 5 * PAGE].map(|at| card.sent().page_at(at)), [Some(in_ram); 2]);
     }
 
     #[test]

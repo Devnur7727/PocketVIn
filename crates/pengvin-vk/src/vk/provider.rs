@@ -1643,6 +1643,56 @@ impl ArenaMemory {
         }
     }
 
+    /// The card memory `pool` is by itself, where the driver mapped it at the title's address.
+    pub(crate) fn own_card_memory(&self, pool: u64) -> Option<VkDeviceMemory> {
+        let told = self.ram();
+        let made = told.pools.get(&pool)?;
+        #[cfg(windows)]
+        let own = matches!(made.seen.as_deref(), Some(Seen::Title(_)));
+        #[cfg(unix)]
+        let own = made.seen.is_some() && false;
+        told.in_place.get(&pool).filter(|_| own).map(|place| place.memory)
+    }
+
+    /// How much `pool`, such a one, is needed on a full card ([`crate::um::resting`]).
+    pub(crate) fn need(&self, device: VkDevice, pool: u64, level: u32) -> bool {
+        let Some(memory) = self.own_card_memory(pool) else { return false };
+        self.arena.with_memory(memory, || {
+            // SAFETY: the arena keeps the memory meanwhile.
+            unsafe { crate::um::resting::need(device, memory, level) }
+        })
+    }
+
+    /// The card reads these pages of pools it is fed, `(pool, page)`, from the RAM they are in, and their copies go.
+    pub(crate) fn pages_rest(&self, pages: &[(u64, u64)]) -> bool {
+        let pages: Vec<PoolPage> = pages.iter().map(|&(pool, page)| PoolPage { pool, offset: page * self.arena.page() }).collect();
+        let moved = self.arena.to_ram(&pages, &crate::console_side::lanes_stopped, |binds, pieces| {
+            let mut told = self.ram();
+            told.bound(binds, pieces);
+            for page in &pages {
+                if let Some(copied) = told.copied.get_mut(&page.pool) {
+                    copied.remove(page.offset, page.offset + self.arena.page());
+                }
+            }
+            told.cpu_generation += 1;
+        });
+        if let Err(result) = moved {
+            tracing::warn!(result, "arena: pages nobody reads could not leave the card");
+        }
+        moved.is_ok()
+    }
+
+    /// They get copies on the card again; those the card has no room for yet stay in RAM, and this returns them.
+    pub(crate) fn pages_back(&self, pages: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let pages: Vec<PoolPage> = pages.iter().map(|&(pool, page)| PoolPage { pool, offset: page * self.arena.page() }).collect();
+        let moved = self.arena.to_card(&pages, &crate::console_side::lanes_stopped, |binds, pieces| self.ram().bound(binds, pieces));
+        if let Err(result) = moved {
+            tracing::warn!(result, "arena: pages could not come back to the card");
+        }
+        let page = self.arena.page();
+        pages.iter().filter(|&&at| self.arena.reads_in_place(at)).map(|at| (at.pool, at.offset / page)).collect()
+    }
+
     /// The title wants the range for memory of another kind than card memory it was shown there: the addresses
     /// let go of that now, not when they have been idle, and it is freed.
     #[cfg(windows)]
@@ -1998,10 +2048,11 @@ mod tests {
     };
     use super::super::arena::IDLE;
     use super::*;
-    use std::os::fd::AsRawFd as _;
     use std::cell::Cell;
 
     const GRAIN: u64 = 2 << 20;
+    /// On Windows a section maps from multiples of 64 KiB, so each pool has its own.
+    const ONE_FILE: bool = cfg!(unix);
     const FAILED: VkResult = VK_ERROR_MEMORY_MAP_FAILED;
 
     fn pool(ram: &mut Shown, grain: u64, bytes: u64) -> u64 {
@@ -2067,20 +2118,20 @@ mod tests {
         assert_eq!(described(&ram, first, 2, 2), Err(FAILED));
         assert_eq!(described(&ram, first, 4, 0), Err(FAILED));
         assert_eq!(described(&ram, second + 1, 0, 1), Err(FAILED));
-        let size = |pool: u64| {
-            let fd = ram.pools[&pool].fd.as_raw_fd();
+        let file = |pool: u64| backing::raw(&ram.pools[&pool].fd);
+        #[cfg(unix)]
+        {
             let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-            assert_eq!(unsafe { libc::fstat(fd, &mut stat) }, 0);
-            (fd, stat.st_size as u64)
-        };
-        let ((one, bytes), (two, _)) = (size(first), size(second));
-        assert_eq!(bytes, 2 * GRAIN + 3 * PAGE);
-        assert_eq!(one, two);
+            assert_eq!(unsafe { libc::fstat(file(first), &mut stat) }, 0);
+            assert_eq!(stat.st_size as u64, 2 * GRAIN + 3 * PAGE);
+        }
+        assert_eq!(file(first) == file(second), ONE_FILE);
+        let start = if ONE_FILE { 2 * GRAIN + PAGE } else { 0 };
         assert_eq!(
             described(&ram, second, 0, 2),
             Ok(vec![
-                page(2 * GRAIN + PAGE, PAGE),
-                page(2 * GRAIN + 2 * PAGE, PAGE),
+                page(start, PAGE),
+                page(start + PAGE, PAGE),
             ])
         );
     }
@@ -2092,10 +2143,10 @@ mod tests {
         // Also run this test with RLIMIT_NOFILE=1024, the failing NVIDIA run's soft limit.
         let mut ram = Shown::default();
         let first = pool(&mut ram, PAGE, PAGE);
-        let fd = ram.pools[&first].fd.as_raw_fd();
+        let fd = backing::raw(&ram.pools[&first].fd);
         for _ in 0..1200 {
             let id = pool(&mut ram, PAGE, PAGE);
-            assert_eq!(ram.pools[&id].fd.as_raw_fd(), fd);
+            assert_eq!(backing::raw(&ram.pools[&id].fd) == fd, ONE_FILE);
         }
 
         let last = ram.made;
@@ -2110,11 +2161,14 @@ mod tests {
         assert_eq!(ram.free(first, &mut bound, true), VK_SUCCESS);
         assert_eq!(ram.read(first, 0, &mut byte), Ok(false));
         // Its old file range is a hole, while the neighbouring pools remain usable.
-        assert_eq!(
-            unsafe { libc::pread(fd, byte.as_mut_ptr().cast(), byte.len(), 0) },
-            1
-        );
-        assert_eq!(byte, [0]);
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                unsafe { libc::pread(fd, byte.as_mut_ptr().cast(), byte.len(), 0) },
+                1
+            );
+            assert_eq!(byte, [0]);
+        }
         assert_eq!(ram.read(last, 0, &mut byte), Ok(true));
         assert_eq!(byte, [2]);
     }
@@ -2129,7 +2183,7 @@ mod tests {
         let pool = pool(&mut ram, GRAIN, 2 * GRAIN);
         let pages = described(&ram, pool, 0, 2).expect("both pages");
         let from = PagesFrom {
-            fd: ram.pools[&pool].fd.as_raw_fd(),
+            fd: backing::raw(&ram.pools[&pool].fd),
             card: false,
         };
         let store = mem::store(crate::um::pool_pages(from, 2 * GRAIN, GRAIN, &pages))
@@ -2436,19 +2490,9 @@ mod tests {
         };
         let p = pool(&mut memory.ram(), PAGE, page);
         let initial = vec![0x11u8; page as usize];
-        assert_eq!(
-            // SAFETY: `initial` is `initial.len()` live bytes, and the pool's descriptor is open
-            // while `memory` holds the pool.
-            unsafe {
-                libc::pwrite(
-                    memory.ram().pools[&p].fd.as_raw_fd(),
-                    initial.as_ptr().cast(),
-                    initial.len(),
-                    0,
-                )
-            },
-            initial.len() as isize
-        );
+        let seen = backing::Mapped::of(&memory.ram().pools[&p].fd, 0, page).expect("the pool's file is mapped");
+        // SAFETY: `initial` is `initial.len()` live bytes, and `seen` maps as many.
+        unsafe { std::ptr::copy_nonoverlapping(initial.as_ptr(), seen.at as *mut u8, initial.len()) };
 
         let a = AT;
         let b = AT + 4 * page;
@@ -2542,6 +2586,8 @@ mod tests {
 
     #[test]
     fn shown_sparse_run_skips_memfd_holes_and_bounds_written_data_runs() {
+        // A section does not tell what of it was never written: on Windows all of a pool is data.
+        let run = |unwritten: bool, to: u64, asked: u64| Some(if cfg!(windows) { (false, asked) } else { (unwritten, to) });
         let mut ram = Shown::default();
         let mut pool = 0;
         assert_eq!(ram.make(PAGE, 10 * PAGE, &mut pool), VK_SUCCESS);
@@ -2549,7 +2595,7 @@ mod tests {
             let told = &ram;
             assert_eq!(
                 feed::Title::sparse_run(&*told, pool, 0, 10 * PAGE),
-                Some((true, 10 * PAGE))
+                run(true, 10 * PAGE, 10 * PAGE)
             );
             assert_eq!(
                 feed::Title::write_pool(&*told, pool, 5 * PAGE + 12, &[0xAB, 0xCD]),
@@ -2557,11 +2603,11 @@ mod tests {
             );
             assert_eq!(
                 feed::Title::sparse_run(&*told, pool, 0, 10 * PAGE),
-                Some((true, 5 * PAGE))
+                run(true, 5 * PAGE, 10 * PAGE)
             );
             assert_eq!(
                 feed::Title::sparse_run(&*told, pool, 5 * PAGE, 10 * PAGE),
-                Some((false, 6 * PAGE))
+                run(false, 6 * PAGE, 10 * PAGE)
             );
             // Sub-page end must not panic in clamp.
             assert_eq!(
@@ -2570,7 +2616,7 @@ mod tests {
             );
             assert_eq!(
                 feed::Title::sparse_run(&*told, pool, 6 * PAGE, 10 * PAGE),
-                Some((true, 10 * PAGE))
+                run(true, 10 * PAGE, 10 * PAGE)
             );
             assert_eq!(feed::Title::sparse_run(&*told, pool + 99, 0, PAGE), None);
         }

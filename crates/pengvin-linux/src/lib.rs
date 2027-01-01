@@ -12,6 +12,9 @@ pub mod copies;
 #[cfg(not(windows))]
 pub mod clock;
 #[cfg(windows)]
+#[path = "page_file_windows.rs"]
+pub mod page_file;
+#[cfg(windows)]
 #[path = "gap_windows.rs"]
 pub mod gap;
 #[cfg(windows)]

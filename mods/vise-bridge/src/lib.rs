@@ -1,5 +1,5 @@
-//! Cross-mod bridge for native PengVIn ABI v1 `.so` mods that plug into the VISE host (`libvise.so`
-//! on the `mods` branch).
+//! Cross-mod bridge for native PengVIn/WingVIn ABI v1 mods (`.so` / `.dll`) that plug into the
+//! VISE host (`libvise.so` / `vise.dll`).
 //!
 //! Uses PengVIn's `host.events()` bus during `register()` so registration works regardless of
 //! whether `vise` or the child mod initialized first (and `mod.toml` declares `requires = ["vise"]`).
@@ -17,6 +17,8 @@ pub const TOPIC_READY: &str = "vise:ready";
 pub const TOPIC_REGISTER_PLUGIN: &str = "vise:register_plugin";
 pub const TOPIC_REGISTER_SCRIPTS: &str = "vise:register_scripts";
 pub const TOPIC_REGISTER_VFS: &str = "vise:register_vfs";
+/// A folder of original Windows plugins (`.asi`): `{"name", "dir"}`. WingVIn's VISE only.
+pub const TOPIC_REGISTER_NATIVES: &str = "vise:register_natives";
 
 /// Function pointer type matching `vise_plugin_entry_fn` in `sdk/include/vise.h`.
 pub type ViseInitFn = unsafe extern "C" fn(*const c_void, *mut c_void) -> i32;
@@ -32,6 +34,7 @@ pub struct ViseRegistration {
     pub shutdown_fn: usize,
     pub scripts_dir: Option<String>,
     pub vfs_dir: Option<String>,
+    pub natives_dir: Option<String>,
 }
 
 struct ClientInner {
@@ -62,6 +65,16 @@ impl ClientInner {
             let _ = self
                 .events
                 .emit(TOPIC_REGISTER_SCRIPTS, &payload, EVENT_EXCLUDE_SELF);
+        }
+        if let Some(natives) = &self.reg.natives_dir {
+            let payload = serde_json::json!({
+                "name": self.reg.name,
+                "dir": natives,
+            })
+            .to_string();
+            let _ = self
+                .events
+                .emit(TOPIC_REGISTER_NATIVES, &payload, EVENT_EXCLUDE_SELF);
         }
         if let Some(vfs) = &self.reg.vfs_dir {
             let payload = serde_json::json!({
@@ -202,6 +215,7 @@ impl ViseBridgeMod {
             shutdown_fn: shutdown_fn.map_or(0, |f| f as usize),
             scripts_dir,
             vfs_dir,
+            natives_dir: None,
         };
         Self {
             host,

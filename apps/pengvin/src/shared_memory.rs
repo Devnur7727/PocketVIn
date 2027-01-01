@@ -72,6 +72,13 @@ impl Machine {
         (self.ram / 40).max(384 * MIB)
     }
 
+    /// Whether the title ends before the RAM runs out. On Linux the kernel then ends programs of its own choice, or the
+    /// desktop stands still. Windows moves memory to its page file and refuses what does not fit, so nothing has to
+    /// end: a handheld with 16 GB was closed 10 seconds after each start.
+    fn ends_when_low(self) -> bool {
+        self.integrated && cfg!(not(windows))
+    }
+
     pub(crate) fn shrink_floor(self) -> u64 {
         self.stop_floor() + if self.pages_out() { 256 * MIB } else { (self.ram / 16).max(768 * MIB) }
     }
@@ -146,7 +153,7 @@ impl Guard {
     }
 
     pub(crate) fn step(&mut self, now: Reading, stream: Option<Stream>, at: Instant) -> Step {
-        let low = self.machine.integrated && now.available < self.machine.stop_floor();
+        let low = self.machine.ends_when_low() && now.available < self.machine.stop_floor();
         if low && self.low_before {
             return Step::Stop;
         }
@@ -421,7 +428,8 @@ pub(crate) fn start(adapter: &pengvin_gpu::vk::context::Adapter) {
             gtt_mib = machine.gtt / MIB,
             shrink_below_mib = machine.shrink_floor() / MIB,
             stop_below_mib = machine.stop_floor() / MIB,
-            "shared memory: the GPU uses the machine's RAM; the title's streaming shrinks when free RAM or the GPU's share runs low, and the title ends before the RAM runs out"
+            ends_when_low = machine.ends_when_low(),
+            "shared memory: the GPU uses the machine's RAM; the title's streaming shrinks when free RAM or the GPU's share runs low"
         );
     } else {
         tracing::info!(

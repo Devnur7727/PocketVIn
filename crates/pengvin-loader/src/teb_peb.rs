@@ -664,6 +664,7 @@ impl TebPeb {
             return Err(error);
         }
         TEB.with(|t| t.set(teb_base));
+        crate::windows_tls::show_to_mods(crate::title_tls::title_block());
         if let Some(s) = crate::SERVICES.get() {
             (s.thread_attached)(tls_array as usize);
         }
@@ -712,6 +713,7 @@ impl Drop for TebPeb {
         }
         #[cfg(windows)]
         {
+            crate::windows_tls::show_to_mods(None);
             // Never release an array that is still visible to this thread.
             if let Err(error) = crate::windows_tls::bind(self.orig_tls_array) {
                 tracing::error!(%error, "could not detach title TLS");

@@ -311,23 +311,8 @@ fn read_card(ctx: &crate::vk::context::VkContext, _: Option<(Instant, &Process)>
     };
     let (vram_used, vram_total) = largest(true)?;
     let (gtt_used, gtt_total) = largest(false).unwrap_or_default();
-    let vram_used = wanted_on_card(ctx, vram_used, vram_total);
     Some(BudgetSample { vram_used, vram_total, gtt_used, gtt_total, evicted_vram: 0 })
 }
-
-/// What the card would hold if Windows moved nothing out. On a full card Windows keeps some hundred MB free by moving our blocks to the
-/// PC's memory, so what lies there never reaches the point where streamed geometry gives way, and the pictures the title draws to are read
-/// over the bus instead. Windows' figure for this process goes on counting what it moved out. (Test) `PENGVIN_TEST_CARD_SEEN=1`: only what lies there, as before.
-#[cfg(windows)]
-fn wanted_on_card(ctx: &crate::vk::context::VkContext, held: u64, total: u64) -> u64 {
-    static OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("PENGVIN_TEST_CARD_SEEN").is_some());
-    let ids = ctx.host().card;
-    let Some(ours) = pengvin_core::gpu::card_memory(ids.vendor, ids.device).filter(|_| !*OFF) else {
-        return held;
-    };
-    pengvin_core::gpu::wanted_on_card(held, ours.used, ours.budget, total)
-}
-
 
 fn capture(min_interval: Duration, measured: Option<(Instant, &Process)>) -> Arc<BudgetSample> {
     let mut last = match REFRESH.try_lock() {

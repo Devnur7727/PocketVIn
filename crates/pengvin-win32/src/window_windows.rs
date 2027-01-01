@@ -243,6 +243,10 @@ static WHEEL_REST: AtomicI32 = AtomicI32::new(0);
 static POINTER_HINT: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 const WM_MOVE: u32 = 0x0003;
+const WM_ENTERSIZEMOVE: u32 = 0x0231;
+const WM_EXITSIZEMOVE: u32 = 0x0232;
+/// The user moves the window or one of its edges.
+static SIZING: AtomicBool = AtomicBool::new(false);
 const WM_KILLFOCUS: u32 = 0x0008;
 const WM_SETCURSOR: u32 = 0x0020;
 const WM_SYSCOMMAND: u32 = 0x0112;
@@ -321,6 +325,11 @@ fn holds_pointer() -> bool {
         || keeps && fullscreen() == Some(true) && !POINTER_LET_GO.load(Ordering::Acquire)
 }
 
+/// In a menu the pointer may reach the title bar and the edges of a window too, to move and size it; it stays in the window.
+fn reaches_frame() -> bool {
+    OVER_MENU.load(Ordering::Acquire) && !POINTER_LOCKED.load(Ordering::Acquire) && fullscreen() == Some(false)
+}
+
 /// Keeps the pointer in the window while [`holds_pointer`] says so and the window has the focus.
 /// Windows drops the clip on its own at every change of focus, so it is set again from there.
 fn update_clip() -> bool {
@@ -340,7 +349,20 @@ fn update_clip() -> bool {
         let mut br = POINT { x: rc.right, y: rc.bottom };
         ClientToScreen(hwnd, &mut tl);
         ClientToScreen(hwnd, &mut br);
-        let clip = RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y };
+        // An edge or the title bar is held: a pointer kept inside would take the edge along, and the window shrinks at
+        // once. The click that gives the window the focus comes before Windows says so. The timer looks again.
+        let mut at = POINT { x: 0, y: 0 };
+        let outside = GetCursorPos(&mut at) != 0 && !(tl.x..br.x).contains(&at.x) | !(tl.y..br.y).contains(&at.y);
+        let button = [1, 2].into_iter().any(|button| GetAsyncKeyState(button) < 0);
+        if SIZING.load(Ordering::Acquire) || outside && button {
+            ClipCursor(std::ptr::null());
+            return true;
+        }
+        let mut clip = RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y };
+        let mut frame = RECT::default();
+        if reaches_frame() && GetWindowRect(hwnd, &mut frame) != 0 {
+            clip = frame;
+        }
         ClipCursor(&clip) != 0
     }
 }
@@ -360,8 +382,8 @@ fn keep_clip() {
     // SAFETY: our own window and local structs.
     let free = unsafe {
         GetClipCursor(&mut now) != 0
-            && GetClientRect(hwnd, &mut window) != 0
-            && (now.right - now.left > window.right || now.bottom - now.top > window.bottom)
+            && (if reaches_frame() { GetWindowRect(hwnd, &mut window) } else { GetClientRect(hwnd, &mut window) }) != 0
+            && (now.right - now.left > window.right - window.left || now.bottom - now.top > window.bottom - window.top)
     };
     if free {
         update_clip();
@@ -385,13 +407,54 @@ fn ignore_held_keys() {
 
 /// Whether the title must not see `vk`: something drawn over it has the key, or was closed with it.
 fn kept_from_title(vk: u8) -> bool {
-    console_overlay::captures(vk) || {
+    console_overlay::captures(vk) || kept_by_a_mod(vk) || {
         // Windows' own Shift, Ctrl and Alt stand for the left and the right one.
         let ignored = IGNORED_KEYS.lock().unwrap_or_else(|e| e.into_inner());
         match vk {
             0x10..=0x12 => (0..2).any(|side| ignored.contains(&(0xA0 + (vk - 0x10) * 2 + side))),
             _ => ignored.contains(&vk),
         }
+    }
+}
+
+static MODS_KEEP_KEYS: AtomicBool = AtomicBool::new(false);
+
+/// From now on a mod that needs no loader is in: it keeps keys from the title by standing in our own import of
+/// `GetAsyncKeyState` (DriveHUD does while its menu is open).
+pub fn ask_mods_for_keys() {
+    MODS_KEEP_KEYS.store(true, Ordering::Release);
+}
+
+/// Whether such a mod keeps `vk`: Windows says that it is down, the import says that it is not.
+fn kept_by_a_mod(vk: u8) -> bool {
+    type Ask = unsafe extern "system" fn(i32) -> i16;
+    static WINDOWS_OWN: std::sync::OnceLock<Option<Ask>> = std::sync::OnceLock::new();
+    if !MODS_KEEP_KEYS.load(Ordering::Acquire) {
+        return false;
+    }
+    let own = WINDOWS_OWN.get_or_init(|| {
+        // SAFETY: user32 is loaded for good; the function has this signature.
+        unsafe {
+            let user32 = pengvin_linux::winapi::GetModuleHandleA(c"user32.dll".as_ptr().cast());
+            let at = pengvin_linux::winapi::GetProcAddress(user32, c"GetAsyncKeyState".as_ptr().cast()) as *const c_void;
+            (!at.is_null()).then(|| std::mem::transmute::<*const c_void, Ask>(at))
+        }
+    });
+    let Some(own) = own else { return false };
+    // SAFETY: plain queries.
+    unsafe {
+        // Letters and signs are told by their place here; Windows has the layout's key there.
+        let there = match vk {
+            0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2 => {
+                let thread = GetWindowThreadProcessId(HWND.load(Ordering::Acquire) as *mut c_void, std::ptr::null_mut());
+                match MapVirtualKeyExW(crate::keys::scan_code(vk), 3, GetKeyboardLayout(thread)) {
+                    0 => i32::from(vk),
+                    key => key as i32,
+                }
+            }
+            _ => i32::from(vk),
+        };
+        GetAsyncKeyState(there) >= 0 && own(there) < 0
     }
 }
 
@@ -450,6 +513,11 @@ unsafe extern "system" fn wnd_proc(hwnd: *mut c_void, msg: u32, wparam: usize, l
         }
         WM_SIZE => {
             remember_client_size(lparam as u32 & 0xffff, (lparam as u32) >> 16);
+            update_clip();
+            0
+        }
+        WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+            SIZING.store(msg == WM_ENTERSIZEMOVE, Ordering::Release);
             update_clip();
             0
         }
@@ -698,7 +766,8 @@ fn ensure_window() -> Option<NativeWindow> {
         } else if fullscreen {
             (WS_POPUP, 0, 0, screen.0, screen.1)
         } else {
-            let (w, h) = fixed.map_or(screen, |(w, h)| (w as i32, h as i32));
+            // Without an asked size it starts maximised; this is what it goes back to, and it fits the screen.
+            let (w, h) = fixed.map_or((screen.0 * 3 / 4, screen.1 * 3 / 4), |(w, h)| (w as i32, h as i32));
             let mut outer = RECT { left: 0, top: 0, right: w, bottom: h };
             // SAFETY: a local rect.
             unsafe { AdjustWindowRectEx(&mut outer, WS_OVERLAPPEDWINDOW, 0, 0) };
@@ -742,6 +811,10 @@ fn ensure_window() -> Option<NativeWindow> {
         unsafe {
             RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32);
             ShowWindow(hwnd, show);
+            if show == SW_MAXIMIZE {
+                // The first call shows it as whoever started the program asked.
+                ShowWindow(hwnd, show);
+            }
         }
         if !background() {
             come_forward(hwnd);

@@ -1184,7 +1184,8 @@ fn flight_clock() -> Option<(u32, u32)> {
 }
 
 pub(super) fn benchmark_conditions(n: &impl World, ped: Ped) {
-    n.set_clock(BENCHMARK_CLOCK.0, BENCHMARK_CLOCK.1);
+    let clock = flight_clock().unwrap_or(BENCHMARK_CLOCK);
+    n.set_clock(clock.0, clock.1);
     // Stills (debug): the weather by its name, `am_rain`, beside PENGVIN_FLIGHT_CLOCK.
     let weather = std::env::var("PENGVIN_FLIGHT_WEATHER");
     n.set_weather(super::downtown::joaat(weather.as_deref().unwrap_or(BENCHMARK_WEATHER).as_bytes()));

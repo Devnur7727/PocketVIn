@@ -1003,12 +1003,15 @@ pengvin_core::section! {
         pub mouse_capture: bool = false,
         #[help = "DualSense trigger resistance and vibration."]
         pub adaptive_triggers: bool = true,
-        #[title = "Trigger Strength"]
-        #[help = "Set to 0 to release the DualSense triggers."]
+        #[title = "PS5 Trigger Effects"]
+        #[help = "Resistance and vibration in the PS5 controller's triggers. Off, they move freely."]
         pub trigger_strength: pengvin_game::pad_effects::TriggerStrength = pengvin_game::pad_effects::TriggerStrength::default(),
-        #[title = "Rumble Strength"]
-        #[help = "Set to 0 to turn off rumble."]
+        #[title = "Vibration"]
+        #[help = "How strongly any controller vibrates. Off, nothing does. A PS5 controller's triggers have their own setting."]
         pub rumble_strength: pengvin_hle::settings::RumbleStrength = pengvin_hle::settings::RumbleStrength::default(),
+        #[title = "PS5 Vibration Effects"]
+        #[help = "The detailed vibration made for the PS5 controller, on any controller. Off, only the simple rumble."]
+        pub full_vibration: bool = true,
         #[title = "Steam Controller HD Haptics"]
         #[help = "Use WingVIn’s rumble strength for detailed grip feedback over USB or the Puck."]
         pub steam_haptics: bool = true,
@@ -2722,11 +2725,10 @@ impl Settings {
                 *value = fallback;
             }
         }
-        if let Some(mods) = &mut self.title.mods
-            && !mods.starts_with(&root)
-            && !chosen(mods)
-        {
-            *mods = Place::new(paths::mods());
+        // Always the folder beside the program; no folder at all is a run without mods.
+        // (Test) `PENGVIN_TEST_MODS=<folder>`.
+        if let Some(mods) = &mut self.title.mods {
+            *mods = Place::new(std::env::var_os("PENGVIN_TEST_MODS").map_or_else(paths::mods, PathBuf::from));
         }
     }
 }
@@ -3252,7 +3254,8 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool) 
     for (from, to) in s.input.buttons.pairs() {
         rico::pad::layout::set(from, to);
     }
-    pengvin_linux::input::steam::grips::set_enabled(s.input.steam_haptics);
+    pengvin_linux::input::steam::grips::set_enabled(s.input.full_vibration);
+    pengvin_game::haptics::motors::set_enabled(s.input.full_vibration);
     pengvin_game::haptics::set_haptics_strength(s.input.haptics_strength);
     pengvin_game::pad_effects::set_light_bar_color(s.input.light_bar_color);
     pengvin_game::pad_effects::set_light_bar_level(s.input.light_bar_level);

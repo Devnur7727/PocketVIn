@@ -763,7 +763,13 @@ fn alloc_placeholder(place: Place, len: usize, align: usize) -> Result<usize, Re
         }
     };
     if !low {
-        return make();
+        let made = make();
+        return match (&made, place) {
+            (Err(Refused::NoRoom), Place::Within { lowest, highest }) if highest - lowest < 2 * REACH => {
+                from_near(lowest, highest, len, align).ok_or(Refused::NoRoom)
+            }
+            _ => made,
+        };
     }
     let ranges = above.into_iter().chain([place]);
     if let Some(at) = from_kept(ranges, len, align) {
@@ -1838,6 +1844,42 @@ fn in_low<R>(make: impl FnOnce() -> R) -> R {
 const IMAGE: Range<usize> = 0x1_4000_0000..0x1_4000_0000 + (512 << 20);
 static IMAGE_KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Addresses right below the title's program, kept for hooks. Once the title has loaded, nothing within a jump's reach of
+/// its code is free any more: a mod's hook placed then was refused [seen 30 Dec].
+const NEAR: Range<usize> = IMAGE.start - (32 << 20)..IMAGE.start;
+static NEAR_KEPT: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+fn keep_near() {
+    let mut held = NEAR_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if held.is_empty() && placeholder(Place::At(NEAR.start), NEAR.len(), ALLOC_GRANULARITY).is_ok() {
+        held.push((NEAR.start, NEAR.len()));
+    }
+}
+
+fn from_near(lowest: usize, highest: usize, len: usize, align: usize) -> Option<usize> {
+    let mut held = NEAR_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let align = align.max(ALLOC_GRANULARITY).next_power_of_two();
+    cut(&mut held, lowest, highest, len.next_multiple_of(ALLOC_GRANULARITY), align)
+}
+
+/// The part of the addresses kept near the title that holds `at`. A mod's own hook library looks for free memory there by
+/// itself, and Windows would tell it that all of this is taken.
+pub fn kept_near(at: usize) -> Option<Range<usize>> {
+    let held = NEAR_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    held.iter().map(|&(base, len)| base..base + len).find(|range| range.contains(&at))
+}
+
+/// Lets go of the kept addresses `at..at + len`, for an allocation made right after.
+pub fn give_near(at: usize, len: usize) -> bool {
+    let from = at & !(ALLOC_GRANULARITY - 1);
+    let Some(to) = at.checked_add(len).and_then(|end| end.checked_next_multiple_of(ALLOC_GRANULARITY)) else { return false };
+    if len == 0 || from_near(from, to, to - from, ALLOC_GRANULARITY).is_none() {
+        return false;
+    }
+    // SAFETY: the placeholder just cut out, which nothing uses.
+    unsafe { winapi::VirtualFree(from as *mut c_void, 0, winapi::MEM_RELEASE) != 0 }
+}
+
 /// The title's addresses above the holes, kept while the drivers start: on an RX 6800 something had reserved at least
 /// 119 GiB from the first free address here before the title ran, and the title's first 24 GiB found no place [reported
 /// 27 Dec; AMD's Direct3D 12 driver is the likely one, not proven]. Who asks for that much now gets it above the title's.
@@ -1868,6 +1910,7 @@ pub fn hold(space: Range<usize>) -> Result<(), String> {
         // SAFETY: as above, let go by `let_go_of_image`.
         let image = unsafe { winapi::VirtualAlloc(IMAGE.start as *mut c_void, IMAGE.len(), winapi::MEM_RESERVE, winapi::PAGE_NOACCESS) };
         IMAGE_KEPT.store(!image.is_null(), std::sync::atomic::Ordering::Release);
+        keep_near();
         // (Test: PENGVIN_TEST_BIG_DRIVER=1 reserves 128 GiB as that PC's driver does, =2 also without the range kept.)
         let test = std::env::var_os("PENGVIN_TEST_BIG_DRIVER");
         if test.as_ref().is_none_or(|test| test != "2") {

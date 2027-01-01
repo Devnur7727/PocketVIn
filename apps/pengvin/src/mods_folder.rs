@@ -229,6 +229,42 @@ mod tests {
 
     use super::*;
 
+    /// The bytes of a mod's library: on Windows what a `.dll` is gets read from it, so it has to be one with our entry point.
+    fn library_bytes() -> Vec<u8> {
+        if !cfg!(windows) {
+            return b"elf".to_vec();
+        }
+        const SECTION: usize = 0x200;
+        const RVA: u32 = 0x1000;
+        let mut file = vec![0u8; 0x400];
+        let mut put = |at: usize, bytes: &[u8]| file[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, b"MZ");
+        put(0x3c, &0x40u32.to_le_bytes());
+        put(0x40, b"PE\0\0");
+        put(0x44, &0x8664u16.to_le_bytes()); // x86-64
+        put(0x46, &1u16.to_le_bytes()); // sections
+        put(0x54, &240u16.to_le_bytes()); // size of the optional header
+        put(0x56, &0x2022u16.to_le_bytes()); // a 64-bit DLL
+        put(0x58, &0x20bu16.to_le_bytes()); // PE32+
+        put(0x58 + 32, &0x1000u32.to_le_bytes()); // section alignment
+        put(0x58 + 36, &0x200u32.to_le_bytes()); // file alignment
+        put(0x58 + 56, &0x2000u32.to_le_bytes()); // size of the image
+        put(0x58 + 60, &0x200u32.to_le_bytes()); // size of the headers
+        put(0x58 + 108, &16u32.to_le_bytes()); // data directories, the first of them the exports
+        put(0x58 + 112, &RVA.to_le_bytes());
+        put(0x58 + 116, &0x100u32.to_le_bytes());
+        put(0x148, b".rdata");
+        for (at, value) in [(8, 0x200), (12, RVA), (16, 0x200), (20, SECTION as u32), (36, 0x4000_0040)] {
+            put(0x148 + at, &value.to_le_bytes());
+        }
+        // The export directory: one function, one name, then its three tables and the name.
+        for (at, value) in [(16, 1), (20, 1), (24, 1), (28, RVA + 40), (32, RVA + 44), (36, RVA + 48), (40, RVA + 0x180), (44, RVA + 52)] {
+            put(SECTION + at, &value.to_le_bytes());
+        }
+        put(SECTION + 52, b"pengvin_mod_entry\0");
+        file
+    }
+
     #[test]
     fn migrate_legacy_setup_preserves_enabled_mods_and_copies_villain_wear_user_files() {
         let tmp = tempfile::tempdir().unwrap();
@@ -242,11 +278,12 @@ mod tests {
         fs::create_dir_all(&custom_vw).unwrap();
 
         // Pre-existing mods on main
-        fs::write(mods.join("Kerosene.so"), b"elf").unwrap();
-        fs::write(mods.join("villain_fps.so"), b"elf").unwrap();
-        fs::write(mods.join("Off.so.disabled"), b"elf").unwrap();
+        let library = |name: &str| name.to_owned() + std::env::consts::DLL_SUFFIX;
+        fs::write(mods.join(library("Kerosene")), library_bytes()).unwrap();
+        fs::write(mods.join(library("villain_fps")), library_bytes()).unwrap();
+        fs::write(mods.join(library("Off") + ".disabled"), library_bytes()).unwrap();
         fs::create_dir_all(mods.join("NSFWear")).unwrap();
-        fs::write(mods.join("NSFWear/libnsfwear.so"), b"elf").unwrap();
+        fs::write(mods.join("NSFWear").join(std::env::consts::DLL_PREFIX.to_owned() + &library("nsfwear")), library_bytes()).unwrap();
 
         // Legacy user-written files in default saves/villain-wear and custom villain_wear_dir
         fs::write(legacy_vw.join("villain-wear-looks-lucia.txt"), "from-saves").unwrap();

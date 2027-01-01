@@ -1,6 +1,6 @@
 # PocketVIn Roadmap Execution Status (`M0–M18`)
 
-> Updated `2026-12-31` on `handheld/core-engine` (synced upstream **WingVIn v0.1.21** `602a0a2` on top of `794fe83`, 36 commits ahead of `main`; last double-green CI [`52701202972`](https://github.com/Devnur7727/PocketVIn/actions/runs/52701202972) at `b7b9ed9`; `794fe83` run `52832442779` was cancelled before running).
+> Updated `2027-01-01` on `handheld/core-engine` (synced core **WingVIn v0.1.22** `a26a45f` excluding `mods/vise/` sources on top of `9d8c8c9`, 37 commits ahead of `main`; last double-green CI [`52834587684`](https://github.com/Devnur7727/PocketVIn/actions/runs/52834587684) at `9d8c8c9`).
 > No performance gains claimed; no hardware-dependent exit criteria marked done.
 
 | Milestone | Status | Primary Deliverable | Remaining Blocker / Notes |

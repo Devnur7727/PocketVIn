@@ -111,6 +111,58 @@ fn around_window(range: (usize, usize), boot_heap: bool, window: Option<pengvin_
     }
 }
 
+/// Addresses at the top of the title's space kept for a request that finds no stretch long enough: base and bytes. The title asks for
+/// 2416 MiB in one piece late in its start and stops when that is refused; on some PCs what loads before has by then left no gap that
+/// long (a player's report and way out, 30 Dec). Only addresses: no memory is taken.
+#[cfg(windows)]
+static KEPT_STRETCH: Mutex<KeptStretch> = Mutex::new(KeptStretch::NotYet);
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum KeptStretch {
+    NotYet,
+    At(usize, usize),
+    Gone,
+}
+
+#[cfg(windows)]
+fn keep_stretch(kept: &mut KeptStretch) {
+    if !matches!(kept, KeptStretch::NotYet) {
+        return;
+    }
+    *kept = KeptStretch::Gone;
+    let cell = pengvin_gpu::um::CELL;
+    let top = pengvin_gpu::um::space_end().min(pengvin_gpu::um::HOST_HOLE.start) & !(cell - 1);
+    for bytes in [3 << 30, 2560 * MIB] {
+        let Some(at) = top.checked_sub(bytes) else { continue };
+        // SAFETY: only addresses, at a place of our choice; refused if anything is there.
+        let given = unsafe {
+            VirtualAlloc2(GetCurrentProcess(), at as *mut c_void, bytes, MEM_RESERVE, PAGE_NOACCESS, std::ptr::null_mut(), 0)
+        };
+        if !given.is_null() {
+            tracing::info!(at = format_args!("{at:#x}"), mb = bytes >> 20, "addresses kept for a large request of the title's that finds no place");
+            *kept = KeptStretch::At(at, bytes);
+            return;
+        }
+    }
+    tracing::info!("no addresses kept for a large request of the title's: the top of its space is taken");
+}
+
+/// Gives the kept addresses back if a request of `size` in `range` can then be placed there.
+#[cfg(windows)]
+fn give_stretch(size: usize, range: (usize, usize)) -> bool {
+    let mut kept = KEPT_STRETCH.lock().unwrap_or_else(|e| e.into_inner());
+    let KeptStretch::At(at, bytes) = *kept else { return false };
+    if size > bytes || at < range.0 || range.1 < at + bytes - 1 {
+        return false;
+    }
+    *kept = KeptStretch::Gone;
+    // SAFETY: our own reservation, which nothing uses.
+    let given = unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) } != 0;
+    tracing::warn!(size, given, "a request of the title's found no place: it gets the addresses kept for that");
+    given
+}
+
 pub(crate) extern "win64" fn XMemVirtualAlloc(
     base: *mut c_void,
     size: usize,
@@ -229,12 +281,21 @@ pub(crate) fn virtual_alloc(
             constrained.into(),
         )
     };
+    #[cfg(windows)]
+    if constrained {
+        keep_stretch(&mut KEPT_STRETCH.lock().unwrap_or_else(|e| e.into_inner()));
+    }
     let mut at = alloc(&mut parameter);
     if at.is_null() && in_window {
         tracing::warn!(size, "the window for heaps the card reads from RAM is full: this one is on the card");
         let (lowest, highest) = around_window(address_range(flags), false, window.clone());
         requirements.LowestStartingAddress = lowest as *mut c_void;
         requirements.HighestEndingAddress = highest as *mut c_void;
+        parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+        at = alloc(&mut parameter);
+    }
+    #[cfg(windows)]
+    if at.is_null() && constrained && give_stretch(size, (requirements.LowestStartingAddress as usize, requirements.HighestEndingAddress as usize)) {
         parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
         at = alloc(&mut parameter);
     }
@@ -2165,6 +2226,26 @@ mod tests {
         assert!((p as usize) + (16 << 30) <= 1 << 40, "{p:p}");
         assert_eq!(query(p).flags, 0);
         assert_eq!(title_virtual_free(p, 0, MEM_RELEASE), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_large_request_without_a_place_gets_the_kept_one() {
+        let mut kept = super::KeptStretch::NotYet;
+        super::keep_stretch(&mut kept);
+        let super::KeptStretch::At(at, bytes) = kept else { return };
+        assert!(bytes >= 2416 * MIB && query(at as *mut c_void).host.State == MEM_RESERVE);
+        *super::KEPT_STRETCH.lock().unwrap() = kept;
+        assert!(!super::give_stretch(bytes + 1, (1 << 32, 1 << 40)), "too large for it");
+        assert!(!super::give_stretch(MIB, (1 << 32, at)), "not where the request may go");
+        assert!(super::give_stretch(2416 * MIB, (1 << 32, 1 << 40)));
+        assert!(!super::give_stretch(2416 * MIB, (1 << 32, 1 << 40)), "only once");
+        // SAFETY: only addresses, given back at once.
+        unsafe {
+            let there = VirtualAlloc2(GetCurrentProcess(), at as *mut c_void, 2416 * MIB, MEM_RESERVE, PAGE_NOACCESS, std::ptr::null_mut(), 0);
+            assert_eq!(there as usize, at);
+            assert_ne!(VirtualFree(there, 0, MEM_RELEASE), 0);
+        }
     }
 
     #[test]

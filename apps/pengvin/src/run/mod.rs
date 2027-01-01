@@ -658,7 +658,9 @@ fn played(
     spec.handoff.allocations = wanted.allocations;
     spec.handoff.study_gpu = wanted.study_gpu;
     spec.handoff.measurement = wanted.evidence;
-    spec.handoff.trail = counts && !wanted.evidence && hung::lately();
+    // An RX 6900 XT hung in Ray Regeneration: there the log of the first such hang names the pass.
+    let watched = cfg!(windows) && plan.settings.display.ray_regeneration && plan.driver.is_rdna2(&plan.settings, &plan.gpus);
+    spec.handoff.trail = counts && !wanted.evidence && (hung::lately() || watched);
     spec.handoff.compute = wanted.compute.clone();
     if !wanted.evidence && hung::compute_dead() {
         spec.handoff.settings.dev.compute_lanes = false;

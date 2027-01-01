@@ -128,6 +128,7 @@ fn each([count, ns]: [u64; 2], frames: u64) -> String {
 
 /// (Test) `PENGVIN_TEST_BALLAST=<MB>,<s>`: from 45 s after the first picture, so much card memory is taken and given back by turns, for so
 /// many seconds each (`PENGVIN_TEST_BALLAST_FROM`: another start than 45 s): a full card, on which Windows moves blocks out and brings them back.
+/// `PENGVIN_TEST_BALLAST_STAYS=<MB>`: so much of it is taken once and kept: a small card on which another program comes and goes.
 #[cfg(windows)]
 fn ballast(said: &str) -> Option<(u64, u64)> {
     let (mb, seconds) = said.split_once(',')?;
@@ -142,7 +143,8 @@ fn carry((mb, seconds): (u64, u64)) {
     let types = &ctx.memory_properties.memoryTypes[..ctx.memory_properties.memoryTypeCount as usize];
     let Some(kind) = types.iter().position(|kind| kind.propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) else { return };
     std::thread::sleep(Duration::from_secs(std::env::var("PENGVIN_TEST_BALLAST_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(45)));
-    loop {
+    let stays: u64 = std::env::var("PENGVIN_TEST_BALLAST_STAYS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let take = |mb: u64| {
         let mut held = Vec::new();
         for _ in 0..mb >> 6 {
             let info = VkMemoryAllocateInfo {
@@ -158,7 +160,15 @@ fn carry((mb, seconds): (u64, u64)) {
             }
             held.push(memory);
         }
-        tracing::info!(mb = held.len() << 6, windows = windows_budget(), "(test) ballast taken");
+        held
+    };
+    let _kept = take(stays);
+    if stays != 0 {
+        std::thread::sleep(Duration::from_secs(20));
+    }
+    loop {
+        let held = take(mb);
+        tracing::info!(stays, mb = held.len() << 6, windows = windows_budget(), "(test) ballast taken");
         std::thread::sleep(Duration::from_secs(seconds));
         for memory in held {
             // SAFETY: made above and never used.
@@ -255,9 +265,12 @@ pub fn windows_budget() -> String {
         let said = |room: Option<SharedMemory>| {
             room.map_or("?".to_owned(), |room| format!("{} of {} MB", room.used >> 20, room.budget >> 20))
         };
-        let moved = moved_out(ids.vendor, ids.device).map_or("?".to_owned(), |by| (by.iter().sum::<u64>() >> 20).to_string());
+        let moved = moved_out(ids.vendor, ids.device).map_or("?".to_owned(), |by| {
+            // The least needed first.
+            format!("{} MB {:?}", by.iter().sum::<u64>() >> 20, by.map(|part| part >> 20))
+        });
         return format!(
-            "card {}, of it moved out by Windows {moved} MB, shared {}",
+            "card {}, of it moved out by Windows {moved}, shared {}",
             said(card_memory(ids.vendor, ids.device)),
             said(shared_memory(ids.vendor, ids.device))
         );

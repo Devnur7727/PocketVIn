@@ -4855,12 +4855,28 @@ pub fn run(
     let rss_limit_bytes = memory.and_then(|bytes| policy.precompile_rss_checkpoint(bytes));
     shared.adjust_width();
     let mut sampled = Instant::now();
+    let mut told = Instant::now();
     for index in 0..pool_workers {
         let shared = Arc::clone(&shared);
         super::compiler::submit(move || run_worker(&shared, index));
     }
     let mut checkpointed = false;
     watch(&shared, &updates, &mut note, &mut progress, |p, note| {
+        if told.elapsed() >= Duration::from_secs(30) {
+            told = Instant::now();
+            note(&format!(
+                "building: {}/{} done, {} compiled, {} from the cache, {:.0}% of the work, {:.0}s, {} of {} workers, {} MiB free",
+                p.done,
+                p.total,
+                p.compiled,
+                p.cached,
+                p.work_done as f64 * 100.0 / p.work_total.max(1) as f64,
+                p.elapsed.as_secs_f64(),
+                *shared.width.lock().unwrap_or_else(|e| e.into_inner()),
+                shared.workers,
+                super::objects::warm::available() >> 20
+            ));
+        }
         if p.done + deferred(&shared) >= p.total {
             return true;
         }

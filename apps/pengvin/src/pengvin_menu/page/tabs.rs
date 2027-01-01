@@ -225,12 +225,13 @@ static PLACED: &[Setting] = &[
     toggle(SID_PHONE_WALK, 0x5056_0484),
     percent(SID_MOUSE_SENSITIVITY, 0x5056_0467, config::SENSITIVITY_STEPS),
     percent(SID_AIM_SENSITIVITY, 0x5056_0469, config::SENSITIVITY_STEPS),
-    toggle(SID_ADAPTIVE_TRIGGERS, 0x5056_0461).then(Then::Dependents),
-    slider(SID_TRIGGER_STRENGTH, 0x5056_0471, pengvin_game::pad_effects::TriggerStrength::STEPS)
-        .locked(|| (!draft::adaptive_triggers()).then_some(0)),
-    slider(SID_RUMBLE_STRENGTH, 0x5056_0473, pengvin_hle::settings::RumbleStrength::STEPS),
-    toggle(SID_STEAM_HAPTICS, 0x5056_0486),
-    slider(SID_HAPTICS_STRENGTH, 0x5056_0475, pengvin_game::haptics::HapticsStrength::STEPS),
+    // Not offered here: `retired.rs` folds them into the two others.
+    toggle(SID_ADAPTIVE_TRIGGERS, 0x5056_0461).when(|| false),
+    percent(SID_RUMBLE_STRENGTH, 0x5056_0473, pengvin_hle::settings::RumbleStrength::STEPS),
+    percent(SID_TRIGGER_STRENGTH, 0x5056_0471, pengvin_game::pad_effects::TriggerStrength::STEPS)
+        .when(pengvin_game::sony_pad::plugged),
+    toggle(SID_STEAM_HAPTICS, 0x5056_0486).when(|| false),
+    slider(SID_HAPTICS_STRENGTH, 0x5056_0475, pengvin_game::haptics::HapticsStrength::STEPS).when(|| false),
     toggle(SID_CONTROLLER_SPEAKER, 0x5056_0463),
     choice(SID_LIGHT_BAR_COLOR, 0x5056_0480, Last::Fixed(LightBarColor::ALL.len() as i32 - 1), Label::Each(color_label)),
     choice(SID_LIGHT_BAR_LEVEL, 0x5056_0482, Last::Fixed(LightBarLevel::ALL.len() as i32 - 1), Label::Each(level_label))

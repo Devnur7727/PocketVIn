@@ -969,7 +969,7 @@ impl App {
                     item.problem = s(graphics_ui::EXPERIMENTAL);
                 }
                 item.unavailable = match entry.key.as_str() {
-                    "input.trigger_strength" => !loaded.resolved.settings.input.adaptive_triggers,
+                    "input.full_vibration" => loaded.resolved.settings.input.rumble_strength.get() == 0.0,
                     "input.light_bar_brightness" => loaded.resolved.settings.input.light_bar_level
                         != pengvin_game::pad_effects::LightBarLevel::Custom,
                     "input.mouse_tune" | "input.mouse_sensitivity" | "input.mouse_aim_sensitivity" | "input.mouse_invert_y" | "input.vehicle_camera_centers" => !loaded.resolved.settings.input.keyboard_mouse,
@@ -2233,9 +2233,15 @@ impl App {
         }
     }
 
-    fn window_event(&self, event: &winit::event::WindowEvent) {
-        if matches!(event, winit::event::WindowEvent::Focused(true)) && self.state.borrow().pending_quick.is_empty() {
-            self.refresh();
+    fn window_event(self: &Rc<Self>, event: &winit::event::WindowEvent) {
+        match event {
+            winit::event::WindowEvent::Focused(true) if self.state.borrow().pending_quick.is_empty() => {
+                self.refresh();
+            }
+            winit::event::WindowEvent::DroppedFile(path) if Self::can_drop_mod(path) => {
+                self.queue_dropped_mod(path.clone());
+            }
+            _ => {}
         }
     }
 

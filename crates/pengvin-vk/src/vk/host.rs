@@ -238,7 +238,9 @@ impl PoolPolicy {
             SpillTypes::from_flags(memory_type_flags, rules.spills_to_system_only_memory);
         // NVK exposes device views but still needs a budget for streamed textures.
         policy.spill_textures_on_budget =
-            rules.spills_textures_on_budget && (!unified_memory || driver_id == VK_DRIVER_ID_MESA_NVK);
+            rules.spills_textures_on_budget && (!unified_memory || driver_id == VK_DRIVER_ID_MESA_NVK)
+            // On Linux the kernel keeps order on an AMD card. Windows only stops the program at its limit.
+            || cfg!(windows) && driver_id == VK_DRIVER_ID_MESA_RADV;
         for (slot, &size) in policy.heap_headroom.iter_mut().zip(heap_sizes.iter().take(16)) {
             *slot = rules.headroom.bytes_for(size);
         }
@@ -1670,7 +1672,15 @@ impl Host {
     }
 
     pub fn pairs_shadows_apart(&self) -> bool {
-        self.shader_facts.nvk_shader_version != 0 && self.shader_facts.nvk_shader_model != TURING
+        self.shader_facts.nvk_shader_version != 0 && self.shader_facts.nvk_shader_model != TURING || self.pairs_shadows_off_the_title()
+    }
+
+    /// AMD on Windows: a shadow and what compute writes of it are one memory, as on Linux, but not the title's, where no
+    /// picture can lie. Without it each shadow has a second copy, filled anew after every pass.
+    pub fn pairs_shadows_off_the_title(&self) -> bool {
+        static ON: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("PENGVIN_TEST_SHADOW_PAIRS").as_deref() != Ok("0"));
+        cfg!(windows) && self.unified.is_some() && !self.provider.shows_device_memory && self.shader_facts.nvk_shader_version == 0 && *ON
     }
 
     pub fn compresses_alone(&self) -> bool {
@@ -1873,7 +1883,8 @@ mod tests {
     #[test]
     fn the_driver_maps_the_titles_memory_only_as_radv_with_the_identity_type() {
         assert_eq!(identity_type(&patched_memory()), Some(4));
-        assert!(driver_maps_title_memory(VK_DRIVER_ID_MESA_RADV, &patched_memory()));
+        // On Windows never: the driver there places the title's memory another way.
+        assert_eq!(driver_maps_title_memory(VK_DRIVER_ID_MESA_RADV, &patched_memory()), cfg!(unix));
         assert_eq!(identity_type(&stock_memory(16 << 30, 32 << 30)), None);
         assert!(!driver_maps_title_memory(VK_DRIVER_ID_MESA_RADV, &stock_memory(16 << 30, 32 << 30)));
         for host in [128 << 30, 256 << 30, VK_UM_IDENTITY_HEAP_SIZE_RADV - 1, VK_UM_IDENTITY_HEAP_SIZE_RADV + 1] {

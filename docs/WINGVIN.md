@@ -63,7 +63,7 @@ Measurements below were made on a Radeon RX 7800 XT unless another card is named
 - **Hardware ray tracing on Windows**, with structures in card memory. `host_rt`, `vk`.
 - **Ray tracing quality** setting `display.ray_tracing_quality`: Console (default), High, Ultra. Ultra was seen to work; High was not tried.
 - **Repairs to the title's Ultra ray tracing**, always on (empty ranges, dot grid on cars, tile lists freed twice). `pengvin_menu/rt_guards.rs`.
-- **AMD Ray Regeneration on Windows:** the bridge is built for Windows; AMD's DLL is fetched from AMD. `setup/rr.rs`, `setup/rr/dx12.hpp`, `external/rr.rs`.
+- **AMD Ray Regeneration on Windows:** the bridge is built for Windows; AMD's DLL is fetched from AMD. An RX 6900 XT hung in it once (0.1.21, cause not known): on the RX 6000 series the log names the pass after a hang. `setup/rr.rs`, `setup/rr/dx12.hpp`, `external/rr.rs`.
 
 ### Frame generation and upscaling
 
@@ -85,13 +85,14 @@ Measurements below were made on a Radeon RX 7800 XT unless another card is named
 
 ### Mods
 
+- **One place for all mods: the `mods` folder beside `WingVIn.exe`.** `.dll` mods, `.asi` plugins and `.luau` scripts go directly into it, by hand or with Add a mod. `.asi` and `.luau` files need VISE switched on. VISE's folders `scripts`, `textures`, `stream` and `packages` belong there too. Every 64-bit `.dll` there is loaded, as other loaders do, and can be switched off on the Mods page; PengVIn's own kind of mod waits until it is switched on. Files that stand in for Windows' to load mods (`version.dll`, `dinput8.dll` and the like) are not needed and are left alone.
 - **Mods work on Windows:** `.dll` mods, Windows builds of the mod services (network, HTTP, audio decoding, fibers), and mods can be switched on. `runtime/src/mods`, `mod_browser`, `mod_builds.rs`, `mods_folder.rs`, `pengvin-mod`.
 - **Spotify Radio on Windows:** Windows media controls and capture of one program's sound. `mods/spotify-radio/backend/windows`.
 - **Cheat Menu and Villain Wear** adapted to Windows. `mods/cheat-menu`, `mods/villain-wear`.
 
 ### Updates and packaging
 
-- **Updates** come over HTTPS from the project's releases on Gtahub, or from its Radicle project when that does not answer or has nothing newer, without Radicle or a key on the player's PC. The file list is signed (Ed25519); replaced files are kept for going back. `crates/pengvin-update`, `scripts/publish-update-windows.sh`. Two channels, Stable and Nightly (Updates page): a nightly is in the same project under `nightly/` and only offered to those who chose it.
+- **Updates** come over HTTPS, from the Radicle project too, without Radicle or a key on the player's PC. The file list is signed (Ed25519); replaced files are kept for going back. `crates/pengvin-update`, `scripts/publish-update-windows.sh`. Two channels, Stable and Nightly (Updates page): a nightly is in the same project under `nightly/` and only offered to those who chose it.
 - **Updates that cannot finish** wait for a virus scanner, then put the old version back. If the launcher cannot open, it says why and keeps it in `logs/launcher.txt`.
 - **Build and source:** `build-windows.ps1`, `Cargo.toml`, `Cargo.lock`, `.gitattributes`, `README.md`, `patches/windows`.
 
@@ -127,6 +128,8 @@ No other project's compiled files are used for the parts below.
 | larp (with its `kerosene`) | not stated | Trainer's way of holding traffic and crowd; flight clock and weather for comparisons | `script_hook.rs`, `route/flight.rs` | GPL-3.0 |
 | larpcity, Whiplash | not stated | Idea of using mimalloc | `main.rs` | GPL-3.0 |
 | KittenSX | driver patches as of 27 Dec 2026 | Compressed memory on RX 9000 cards, guards against lost command lists and damaged stored shaders, a frame queue that empties gently | the Windows driver, `vk/frame_pacer.rs` | MIT (Mesa changes), GPL-3.0-or-later |
+| ReVISE (J5stln) | 0.2.2 to 0.2.5 (`acaaacb`) | Its changes to VISE after 1.2.0; free memory near the title for mods' own hooks; the title in the list of loaded modules, so that mods find it | `mods/vise`, `mods/plugin_memory.rs`, `mem_windows.rs` | GPL-3.0 |
+| sc-haptics | not stated | How the 2026 Steam Controller's grips are written on Windows | `linux/src/input/steam_windows.rs` | GPL-3.0-or-later |
 | Mesa | 26.3.1 to 26.3.3; merge request 47299 at `030fbf2e` | RADV and its unfinished WDDM2 part | the Windows driver | MIT |
 | mimalloc | crate 0.1.52 | Memory allocator | `apps/pengvin` | MIT |
 | MetroHash64 (J. Andrew Rogers) | not stated | Hash used in a driver test | `d3d12x/ready_code.rs` | see its author's project |

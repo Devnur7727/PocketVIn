@@ -153,6 +153,8 @@ export global Mods {
     in property <string> folder;
     // The open profile names the folder itself, so it can also stop naming it.
     in property <bool> own-folder;
+    // Windows: the mods folder is the one beside the program, and there is none to choose.
+    in property <bool> fixed-folder;
     // The config names the folder, rather than the default one.
     in property <bool> in-profile;
     // The config could not be read, so no folder is known.
@@ -234,6 +236,10 @@ export global Mods {
     in-out property <bool> drop-open;
     in property <string> drop-detail;
     in property <string> drop-next;
+    // Adding mods asks first: they are programs. The files it asks about, one a line.
+    in-out property <bool> add-open;
+    in property <string> add-files;
+    callback add-mods();
     callback ask-drop-folder();
     callback drop-folder();
     callback launch(bool);
@@ -456,7 +462,7 @@ component Library inherits Card {
         // than the list, so Stop using folder takes a row of its own under Change folder.
         VerticalLayout { padding-top: Ink.space-1;
             HorizontalLayout { spacing: Ink.space-1; alignment: start;
-                Action { kind: ActionKind.quiet; icon: "folder"; label: Mods.in-profile ? Locale.t("Change folder") : Locale.t("Choose folder"); enabled: root.editable;
+                if !Mods.fixed-folder: Action { kind: ActionKind.quiet; icon: "folder"; label: Mods.in-profile ? Locale.t("Change folder") : Locale.t("Choose folder"); enabled: root.editable;
                     activate => { Mods.choose-folder(); } }
                 Action { kind: ActionKind.quiet; icon: "terminal"; label: Locale.t("Run logs"); activate => { root.logs(); } }
             }
@@ -1358,7 +1364,7 @@ export component ModsPage inherits Rectangle {
             }
             if root.listed: Action { label: Locale.t("Open folder"); icon: "folder"; activate => { Mods.browse(""); } }
             if !Mods.browsing && root.listed: Action { label: Locale.t("Add mod"); icon: "plus"; enabled: root.editable; activate => { Mods.install(); } }
-            if !Mods.browsing && !root.listed: Action { label: Locale.t("Choose folder"); icon: "folder"; enabled: root.editable; activate => { Mods.choose-folder(); } }
+            if !Mods.browsing && !root.listed && !Mods.fixed-folder: Action { label: Locale.t("Choose folder"); icon: "folder"; enabled: root.editable; activate => { Mods.choose-folder(); } }
             if Mods.browsing: Action {
                 label: Mods.browser-added-count > 0 ? Locale.fill(Locale.t("Sources ({count})"), "count", Mods.browser-added-count) : Locale.t("Sources");
                 icon: "globe";
@@ -1390,7 +1396,7 @@ export component ModsPage inherits Rectangle {
                         if why == "search": Action { label: Locale.t("Clear search"); activate => { Mods.query = ""; Mods.filter(); } }
                         if why == "favorites": Action { label: Locale.t("Show all mods"); activate => { Mods.favorites-only = false; Mods.filter(); } }
                         if why == "config": Action { label: Locale.t("Review settings"); icon: "sliders"; activate => { root.setup(); } }
-                        if why == "unset" || why == "folder": Action {
+                        if !Mods.fixed-folder && (why == "unset" || why == "folder"): Action {
                             label: Mods.in-profile ? Locale.t("Change folder") : Locale.t("Choose folder"); icon: "folder"; enabled: root.editable;
                             activate => { Mods.choose-folder(); }
                         }
@@ -1527,6 +1533,24 @@ export component DropFolderModal inherits Question {
         spacing: Ink.space-2; alignment: end;
         Action { label: Locale.t("Cancel"); kind: ActionKind.secondary; activate => { Mods.drop-open = false; } }
         Action { label: Locale.t("Stop using it"); kind: ActionKind.primary; activate => { Mods.drop-open = false; Mods.drop-folder(); } }
+    }
+}
+
+// Before a mod's files are copied. Nothing is copied or run until the answer.
+export component AddModsModal inherits Question {
+    title: Locale.t("Do you trust this mod?");
+    dismissed => { Mods.add-open = false; }
+    Rectangle {
+        border-radius: Ink.control-radius;
+        background: Ink.well;
+        height: files.preferred-height + Ink.space-2 * 2;
+        files := MonoText { x: Ink.space-3; width: parent.width - Ink.space-3 * 2; text: Mods.add-files; overflow: elide; vertical-alignment: center; }
+    }
+    BodyText { text: Locale.t("A mod is a program made by someone else. While you play it can do anything on this PC that you can. Only add mods from people and places you trust."); }
+    HorizontalLayout {
+        spacing: Ink.space-2; alignment: end;
+        Action { label: Locale.t("Cancel"); kind: ActionKind.secondary; activate => { Mods.add-open = false; } }
+        Action { label: Locale.t("Add"); kind: ActionKind.primary; activate => { Mods.add-open = false; Mods.add-mods(); } }
     }
 }
 

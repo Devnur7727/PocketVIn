@@ -1242,20 +1242,29 @@ pub struct Um {
     pools: HashMap<u64, u32>,
 }
 
-/// The pools a span is made of. The card's driver on Windows keeps the address of freed memory, and what is kept there
-/// serves only a pool of the very same size: so a span of two or three chunks is as many pools, of a chunk each (the last
-/// one with the rest), and whichever part is wanted next finds its own. From 256 MiB on the address comes back at once.
+/// Of our card memory on Windows each chunk is four pools: one that nothing reads can then leave a full card, and Windows
+/// moves less at a time (`um/resting.rs`).
+const POOL: u64 = 16 << 20;
+
+/// The pools a span is made of (the last one with the rest). The card's driver on Windows keeps the address of freed
+/// memory, and what is kept there serves only a pool of the very same size: whichever part is wanted next finds its own.
 fn pools_of(at: u64, len: u64) -> impl Iterator<Item = (u64, u64)> {
     // (Test) `PENGVIN_TEST_SLOT2_WHOLE=1`: one pool, as up to 0.1.19.
     static WHOLE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("PENGVIN_TEST_SLOT2_WHOLE").is_some());
-    let n = if cfg!(windows) && len < 4 * CHUNK && !*WHOLE { (len / CHUNK).max(1) } else { 1 };
-    (0..n).map(move |i| (at + i * CHUNK, if i + 1 == n { len - i * CHUNK } else { CHUNK }))
+    let n = if cfg!(windows) && !*WHOLE { (len / POOL).max(1) } else { 1 };
+    (0..n).map(move |i| (at + i * POOL, if i + 1 == n { len - i * POOL } else { POOL }))
 }
 
 impl Um {
     fn commit_pool(&mut self, at: u64, len: u64) -> bool {
         let origin = pengvin_gpu::um::Origin::TitleCommitted;
-        let Some(id) = pengvin_gpu::um::pool_whole(len, at as usize, origin) else {
+        if pengvin_gpu::um::unread::before(at as usize)
+            && let Some(id) = pengvin_gpu::um::pool_resting(len, origin)
+        {
+            return self.show(at, len, id);
+        }
+        let make = if len < POOL { pengvin_gpu::um::pool_whole } else { pengvin_gpu::um::pool_piece };
+        let Some(id) = make(len, at as usize, origin) else {
             return false;
         };
         if self.show(at, len, id) {
@@ -1433,6 +1442,7 @@ pub extern "win64" fn reserve_heap(
     let at = crate::modules::xmem::virtual_alloc(base, size, kind, flags, protect, true);
     if !at.is_null() {
         heap().reserved(at as u64, size as u64);
+        pengvin_gpu::um::unread::title_heap(at as usize, size);
         tracing::info!(
             at = format_args!("{at:p}"),
             mb = size >> 20,

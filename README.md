@@ -25,7 +25,7 @@
 
 ## About & Transparency
 
-**PocketVIn** is an experimental, open-source (`GPL-3.0-or-later`) fork of **[WingVIn](https://oak.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho)** (synced through `v0.1.21` @ `602a0a2`) and **[PengVIn](https://oak.radicle.garden/z2K8fticzSEZb5PF9YDFk2GHY3V3b)**.
+**PocketVIn** is an experimental, open-source (`GPL-3.0-or-later`) fork of **[WingVIn](https://oak.radicle.garden/z3LpR11DDTA6XyYrPfBAXGt4DGCho)** (core synced through `v0.1.22` @ `a26a45f`, excluding vendored `mods/vise/` sources) and **[PengVIn](https://oak.radicle.garden/z2K8fticzSEZb5PF9YDFk2GHY3V3b)**.
 
 - Contains **no title files or proprietary assets** — runs only a user-supplied dump.
 - It is an **independent experimental fork**: please do **not** report PocketVIn issues to PengVIn or WingVIn maintainers.
@@ -43,7 +43,8 @@ Capability-based scaling also covers 24 GB / 32 GB AMD APUs. NVIDIA/NVK/Nouveau/
 ## Current Status
 
 - [x] `crates/pengvin-apu/` — zero-dep profile, explicit `DetectionState`, UMA `MemoryCoordinator` with hysteresis, `ProfileMode::Off` guard, adaptive worker/spin/linger helpers, and unit tests
-- [x] Synced with upstream **WingVIn v0.1.21 (`602a0a2`)** — includes Windows single-count iGPU `shared_memory` fix, `WINDOWS_SHARE_LEFT` (256 MiB) margin, `host_rt` RT-slab compaction, `VK_EXT_memory_priority`, `make_placed` race fix, `light_probes` GI fix, fog command-list fix, RAM-aware `dstorage` read-ahead, and updated Windows `mesa.patch` (auto-updater endpoints cleared so PocketVIn is never overwritten by stock WingVIn builds)
+- [x] Synced core with upstream **WingVIn v0.1.22 (`a26a45f`)** *(excluding vendored `mods/vise/` sources; only the 589-byte `mods/vise/icon.svg` is kept for `mod_builds.rs`)* — adds `ends_when_low()` fix for 16 GB Windows handhelds, `page_file_windows::grow_ahead(24 GiB)`, `16 MiB` Windows pager/pool pieces & `8 MiB` arena chunks, `footprint.rs::Entry::ask()` + `windows_room()` budget gate, `um/{allowance,resting,unread}.rs`, `spill_textures_on_budget` on Windows RADV, `pairs_shadows_off_the_title()`, smoother FSR/XeSS/Apex frame pacing, `fault_windows.rs` guard/in-page recovery, `broken_layers.rs` / ReShade fixes, updated Windows `mesa.patch`, and `pengvin-vk` Windows test fixes (auto-updater endpoints cleared so PocketVIn is never overwritten by stock WingVIn builds)
+- [x] Zero-overhead `residency.rs::vram_low()` guard — skips coordinator `mem::available()` / `before_limit()` polling unless `POCKETVIN_UMA_COORDINATOR=1` or `POCKETVIN_DIAGNOSTICS=1`
 - [x] Fixed RDNA generation detection for 4 handheld AMD PCI IDs (`0x163F` / `0x1435` → RDNA 2, `0x15C8` / `0x1901` → RDNA 3) + regression test covering all 9 `MenuFacts::handheld()` IDs
 - [x] Optional explicit user-selectable `graphics.preset = "handheld_low"` (`Preset::HandheldLow`) — default preset unchanged
 - [x] Independent opt-in switches for memory, DirectStorage, topology, worker pool, spin/linger/pacing, compiler permit cap, and lock-free diagnostics (`POCKETVIN_DIAGNOSTICS=1`, `ExtraDiagStats`)
@@ -92,7 +93,7 @@ See [patches/windows/README.md](patches/windows/README.md) for building `vulkan_
 
 ## Branches
 
-- **`handheld/core-engine`** *(default)* — active PocketVIn development (upstream fixes synced through WingVIn `v0.1.21` @ `602a0a2`)
+- **`handheld/core-engine`** *(default)* — active PocketVIn development (upstream core fixes synced through WingVIn `v0.1.22` @ `a26a45f`, excluding `mods/vise/` sources)
 - **`main`** — clean imported base of upstream WingVIn v0.1.19 (`12f49f4577ebb15386f9021e3c7775c4697507d4`)
 
 ## Credits

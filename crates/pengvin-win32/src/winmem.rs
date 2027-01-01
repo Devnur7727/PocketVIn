@@ -1025,10 +1025,21 @@ pub unsafe extern "win64" fn VirtualQuery(
         set_errno(libc::EINVAL);
         return 0;
     }
-    let (info, _) = describe(at);
+    let (mut info, holder) = describe(at);
+    // A mod that needs no loader asks by the title's import, and for memory of its own too.
+    if holder == Holder::Free && HOST_MEMORY_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
+        info = describe_host(info).map_or(info, |(info, _)| info);
+    }
     // SAFETY: the caller's promise; the length was checked above.
     unsafe { lpbuffer.write(info) };
     size_of::<MEMORY_BASIC_INFORMATION>()
+}
+
+static HOST_MEMORY_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on the title's `VirtualQuery` tells of the memory of others in the process, as on Windows.
+pub fn show_host_memory() {
+    HOST_MEMORY_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Who a region [`describe_all`] answers for belongs to.

@@ -48,6 +48,16 @@ unsafe fn release(object: *mut c_void) {
     }
 }
 
+/// Names which of several entries of the same card is used, counted from 0.
+pub const ENTRY: &str = "PENGVIN_CARD_ENTRY";
+
+/// Windows can list one card more than once (a virtual screen's driver adds an entry), and not every entry has to work. The first
+/// is used unless the driver check found that only a later one starts (`driver_windows.rs`).
+pub fn entry() -> usize {
+    static NAMED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *NAMED.get_or_init(|| std::env::var(ENTRY).ok().and_then(|named| named.parse().ok()).unwrap_or(0))
+}
+
 pub(super) fn list() -> Vec<Gpu> {
     let mut factory = std::ptr::null_mut();
     // SAFETY: a factory made here and released below; the slots are IDXGIFactory1's and IDXGIAdapter1's.
@@ -77,6 +87,10 @@ pub(super) fn list() -> Vec<Gpu> {
             release(adapter);
         }
         release(factory);
+        // (Test) `PENGVIN_TEST_CARD_TWICE=1`: the first card is listed twice.
+        if std::env::var_os("PENGVIN_TEST_CARD_TWICE").is_some() && let Some(card) = found.first().cloned() {
+            found.push(Gpu { boot: false, ..card });
+        }
         found
     }
 }
@@ -104,7 +118,7 @@ const ADAPTER3: Guid = Guid(0x6459_67a4, 0x1392, 0x4310, [0xa7, 0x98, 0x80, 0x53
 /// `DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL`.
 const NON_LOCAL: u32 = 1;
 
-/// The card's `IDXGIAdapter3` with the shared memory it lists, kept for the life of the process.
+/// The card's `IDXGIAdapter3` with the shared memory it lists, kept for the life of the process: the entry in use (`entry`).
 fn adapter3(vendor: u32, device: u32) -> Option<(usize, u64)> {
     let mut factory = std::ptr::null_mut();
     // SAFETY: as in `list`; the interface asked for is owned by the reference `QueryInterface` gave.
@@ -113,10 +127,11 @@ fn adapter3(vendor: u32, device: u32) -> Option<(usize, u64)> {
             return None;
         }
         let next: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 = method(factory, 12);
-        let mut found = None;
+        let mut found: Option<(usize, u64)> = None;
+        let mut before = entry();
         for index in 0..32 {
             let mut adapter = std::ptr::null_mut();
-            if found.is_some() || next(factory, index, &mut adapter) < 0 || adapter.is_null() {
+            if (found.is_some() && before == 0) || next(factory, index, &mut adapter) < 0 || adapter.is_null() {
                 break;
             }
             let describe: unsafe extern "system" fn(*mut c_void, *mut Desc) -> i32 = method(adapter, 10);
@@ -125,7 +140,10 @@ fn adapter3(vendor: u32, device: u32) -> Option<(usize, u64)> {
                 let query: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 = method(adapter, 0);
                 let mut newer = std::ptr::null_mut();
                 if query(adapter, &ADAPTER3, &mut newer) >= 0 && !newer.is_null() {
-                    found = Some((newer as usize, desc.shared_memory as u64));
+                    if let Some((older, _)) = found.replace((newer as usize, desc.shared_memory as u64)) {
+                        release(older as *mut c_void);
+                        before -= 1;
+                    }
                 }
             }
             release(adapter);
@@ -142,8 +160,16 @@ pub fn shared_memory(vendor: u32, device: u32) -> Option<SharedMemory> {
 
 /// The card's own memory as Windows sees it: what it lets this process have now, and what the process uses. Above the budget Windows
 /// moves blocks out to the PC's memory. `total` is still the shared memory's.
+///
+/// `QueryVideoMemoryInfo` leaves out the page tables, about 300 MB here, and Windows counts them against the budget: a block of 16 MB asked
+/// for with 290 to 380 MB of room by that figure was "over the budget", and Windows then stopped every program for 1.5 to 3 s to make room
+/// (measured, 30 Dec). So this is Windows' own count.
+/// (Test) `PENGVIN_TEST_TABLES=0`: without them.
 pub fn card_memory(vendor: u32, device: u32) -> Option<SharedMemory> {
-    memory(vendor, device, 0)
+    static WHOLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PENGVIN_TEST_TABLES").as_deref() != Ok("0"));
+    let told = memory(vendor, device, 0)?;
+    let used = if *WHOLE { counted(vendor, device).map_or(told.used, |all| all.used.max(told.used)) } else { told.used };
+    Some(SharedMemory { used, ..told })
 }
 
 /// `segment`: a `DXGI_MEMORY_SEGMENT_GROUP`.
@@ -184,13 +210,17 @@ const _: () = assert!(size_of::<Statistics>() == 808);
 /// How much of this process's card memory Windows itself has moved to the PC's memory, by priority from the lowest up. A block that comes back
 /// costs a rebuild of all page tables, 1.3 to 2.9 s of standstill (measured by KittenSX, `host_card.rs`).
 pub fn moved_out(vendor: u32, device: u32) -> Option<[u64; 5]> {
+    counted(vendor, device).map(|all| all.moved)
+}
+
+fn counted(vendor: u32, device: u32) -> Option<Statistics> {
     static LUID: std::sync::OnceLock<Option<[u32; 2]>> = std::sync::OnceLock::new();
     let luid = (*LUID.get_or_init(|| luid_of(vendor, device)))?;
     // SAFETY: plain data; zero is a value of each field.
     let mut asked: Statistics = unsafe { std::mem::zeroed() };
     (asked.kind, asked.luid, asked.process) = (9, luid, -1isize as *mut c_void);
     // SAFETY: a live question about this process, answered in place.
-    (unsafe { D3DKMTQueryStatistics(&mut asked) } >= 0).then_some(asked.moved)
+    (unsafe { D3DKMTQueryStatistics(&mut asked) } >= 0).then_some(asked)
 }
 
 fn luid_of(vendor: u32, device: u32) -> Option<[u32; 2]> {

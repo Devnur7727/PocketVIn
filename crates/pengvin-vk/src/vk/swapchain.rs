@@ -137,6 +137,8 @@ fn probe_wayland_mailbox_uncached() -> bool {
     if unsafe { create_instance(&ci, std::ptr::null(), &mut instance) } != VK_SUCCESS || instance == 0 {
         return false;
     }
+    #[cfg(windows)]
+    super::broken_layers::keep_loaded();
     let result = (|| {
         let inst = VkInstanceFns::load(&lib, instance).ok()?;
         let create_surface = inst.create_wayland_surface_khr?;
@@ -457,6 +459,8 @@ impl Drop for Chain {
 
 /// Destroys a swapchain on a thread of its own, and waits a moment for it. On X11 Mesa first waits until the X server has
 /// said of each image it was handed that it was shown, for as long as that takes. `false` when no thread could start.
+/// Windows has no such wait. There the next frame waits until the old one is gone: other programs' hooks (recorders,
+/// overlays) meet no swapchain that goes while the new one presents. The limit is only for one that never goes.
 fn destroy_beside(ctx: &'static VkContext, raw: VkSwapchainKHR, surface: &Arc<Surface>) -> bool {
     let surface = Arc::clone(surface);
     let (tell, gone) = std::sync::mpsc::channel();
@@ -466,8 +470,13 @@ fn destroy_beside(ctx: &'static VkContext, raw: VkSwapchainKHR, surface: &Arc<Su
         drop(surface);
         let _ = tell.send(());
     });
-    if started.is_ok() && gone.recv_timeout(std::time::Duration::from_nanos(PRESENT_WAIT_NS)).is_err() {
-        tracing::warn!("the X server still holds the images of the swapchain before: it goes once they are given back");
+    let most = if cfg!(windows) { std::time::Duration::from_secs(3) } else { std::time::Duration::from_nanos(PRESENT_WAIT_NS) };
+    if started.is_ok() && gone.recv_timeout(most).is_err() {
+        if cfg!(windows) {
+            tracing::warn!("the swapchain before does not go: the new one is used beside it");
+        } else {
+            tracing::warn!("the X server still holds the images of the swapchain before: it goes once they are given back");
+        }
     }
     started.is_ok()
 }

@@ -294,7 +294,7 @@ pub fn run_backend(
         // A capture holds the whole window; the title's picture in it has the shape of its depth.
         let window = VkExtent2D { width: w, height: h };
         let picture = g.picture([w, h], Some(crate::vk::compose::canvas_in((rw as f32, rh as f32), window)));
-        let ready_res = g.ready([w, h], picture.size, header.color_format, [rw, rh], first_flags, header.pq, header.color_format);
+        let ready_res = g.ready([w, h], picture, header.color_format, [rw, rh], first_flags, header.pq, header.color_format);
         let init_ms = init_start.elapsed().as_secs_f64() * 1000.0;
         ready_res.map_err(|why| format!("{} feature creation failed: {why}", spec.display_name()))?;
 

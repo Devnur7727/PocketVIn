@@ -453,6 +453,24 @@ public:
         return register_pause_entry(&desc, out_handle);
     }
 
+    vise_status_t register_pause_entry(std::string_view label,
+                                       vise_pause_select_fn on_select,
+                                       vise_pause_command_fn on_command,
+                                       void *user, vise_pause_icon_kind_t icon_kind,
+                                       uint32_t icon_index,
+                                       vise_handle_t *out_handle) const noexcept
+    {
+        vise_pause_entry_desc_v1 desc{};
+        desc.size = sizeof(desc);
+        desc.label = view(label);
+        desc.on_select = on_select;
+        desc.on_command = on_command;
+        desc.user = user;
+        desc.icon_kind = static_cast<uint32_t>(icon_kind);
+        desc.icon_index = icon_index;
+        return register_pause_entry(&desc, out_handle);
+    }
+
     vise_status_t unregister_pause_entry(vise_handle_t handle) const noexcept
     {
         if (!has_slot(offsetof(vise_host_api_v1, unregister_pause_entry),
@@ -489,7 +507,7 @@ public:
         return api_->register_hook(api_->ctx, desc, out_handle);
     }
 
-    /* Hooks the title function at target_rva (an offset from the title image
+    /* Hooks the game function at target_rva (an offset from the game image
      * base). Fn is the function's own type, for example `int64_t(void *, int)`:
      * detour is called in its place, and *original, if given, receives the way
      * to call the function as it was. expected optionally names the bytes the

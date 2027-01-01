@@ -17,6 +17,7 @@ use smallvec::SmallVec;
 
 use pace::{Card, Pace};
 
+pub(crate) mod allowance;
 pub mod arena;
 pub mod bind_stats;
 pub(crate) mod binds;
@@ -32,6 +33,8 @@ pub fn gather_ahead(_sizes: &[u64]) {}
 pub fn drop_gathered() {}
 pub mod nvk;
 mod pace;
+pub(crate) mod resting;
+pub mod unread;
 pub mod swaps;
 #[cfg(test)]
 mod tests;
@@ -71,7 +74,7 @@ pengvin_core::switch!(TARGETS_FIRST = "dev.gpu.targets_first", Always, Live,
     "Render targets that fell into RAM trade places with cold textures while the card is full. Off, they wait for room that streaming takes first.");
 pengvin_core::switch!(HEAP_PARTS = "dev.gpu.heap_parts", Nvk, Launch,
     "Splits the title's graphics heap so its descriptor tables and constants can live on the card. Off, card_constants, card_skins and card_scene_tables do nothing.");
-pengvin_core::switch!(IDLE_YIELDS = "dev.gpu.idle_yields", NvidiaAndNvk, Live,
+pengvin_core::switch!(IDLE_YIELDS = "dev.gpu.idle_yields", NvidiaAndWindows, Live,
     "Unused textures and streamed blocks leave the card while something in use waits in RAM.");
 pengvin_core::switch!(STREAMED_FIRST = "dev.gpu.streamed_first", Always, Live,
     "Memory the card has not read for 20 s leaves it for streamed models that wait in RAM. Off, they only get the room that is left over.");
@@ -132,8 +135,14 @@ pub fn streamed_wait(bytes: u64, owed: u64) {
     #[cfg(windows)]
     {
         let sample = crate::d3d12x::accounts::refresh_budget();
-        let room = if bytes == 0 { 0 } else { pager_heap().map_or(0, |heap| heap.room(sample, PagerRequest::Restore)) };
+        let heap = pager_heap();
+        let room = if bytes == 0 { 0 } else { heap.as_ref().map_or(0, |heap| heap.room(sample, PagerRequest::Restore)) };
         STREAMED_ROOM.store(room, Ordering::Relaxed);
+        // Models are read whole each frame, textures in part: so textures make room for them.
+        let want = heap.as_ref().filter(|heap| heap.divided).map_or(0, |_| bytes.max(owed).min(MODELS_AT_ONCE));
+        let short = heap.map_or(0, |heap| if want == 0 { 0 } else { (want + MODELS_LEAVE).saturating_sub(heap.budget.free) });
+        WORKING_ROOM.store(if want == 0 { 0 } else { want + TEXTURES_LEAVE }, Ordering::Relaxed);
+        TEXTURE_SHORTFALL.store(short, Ordering::Relaxed);
     }
 }
 
@@ -1133,10 +1142,11 @@ pub(crate) fn card_memory_vk(memory: &crate::vk::ffi::VkPhysicalDeviceMemoryProp
     let reached = memory.memoryHeaps[kinds[kind].heapIndex as usize].size;
     if reached < CARD_REACH_MIN {
         CARD_UNREACHED.store(unreached(reached, memory), Ordering::Relaxed);
-        tracing::warn!(
+        static TOLD: Once = Once::new();
+        TOLD.call_once(|| tracing::warn!(
             mb = reached >> 20,
             "unified memory: the CPU reaches too little of the card's own memory (resizable BAR off); title memory stays in RAM"
-        );
+        ));
         return None;
     }
     Some(kind as u32)
@@ -1986,6 +1996,14 @@ pub fn pool_whole(bytes: u64, at: usize, origin: Origin) -> Option<u32> {
     make()
 }
 
+/// As [`pool_whole`], of a part of a request large enough for such memory.
+pub fn pool_piece(bytes: u64, at: usize, origin: Origin) -> Option<u32> {
+    #[cfg(windows)]
+    return crate::vk::placed::small(|| pool_whole(bytes, at, origin)).0;
+    #[cfg(unix)]
+    pool_whole(bytes, at, origin)
+}
+
 /// As [`pool_whole`], of any whole number of MiB, for the few small pools the card reads most, and shown at `at`
 /// already. None where the driver would not map card memory there.
 #[cfg(windows)]
@@ -2004,6 +2022,32 @@ pub fn pool_shown_small(bytes: u64, at: usize, origin: Origin) -> Option<u32> {
 /// Like [`pool`] for paged RAM memory that must not spill onto the card via [`Self::ram_side_full`].
 pub fn pool_in_ram(bytes: u64, origin: Origin) -> Option<(u32, usize)> {
     pool_leaving(bytes, false, true, 0, origin, false)
+}
+
+/// As [`pool_whole`], of memory the card is not expected to read: its pages stay in RAM until work for the card names them
+/// ([`resting`]), which copies them to the card then.
+pub fn pool_resting(bytes: u64, origin: Origin) -> Option<u32> {
+    let um = get()?;
+    let arena = um.door.arena().filter(|_| um.feeds_card_pools())?;
+    let (id, _) = pool_in_ram(bytes, origin)?;
+    let mut state = um.state();
+    let Some(pool) = state.pools.get_mut(id as usize).and_then(Option::as_mut) else { return Some(id) };
+    let name = pool.name.id();
+    if !pool.paged() || !arena.pool_resting(name, bytes) {
+        return Some(id);
+    }
+    pool.vram = true;
+    pool.want_card = true;
+    for page in &mut pool.pages {
+        page.card = true;
+    }
+    drop(state);
+    #[cfg(windows)]
+    if let Some(from) = um.door.pages_from(name) {
+        pengvin_linux::mem::large::watched(from.fd);
+    }
+    resting::born(name);
+    Some(id)
 }
 
 fn pool_leaving(bytes: u64, combined: bool, paged: bool, spare: u64, origin: Origin, allow_card: bool) -> Option<(u32, usize)> {
@@ -2962,10 +3006,22 @@ pub fn gpu_only_keep_cpu_intact(at: usize) -> Option<bool> {
     um.state().kept.get(&at).map(|kept| !kept.broken)
 }
 
+/// Windows with our driver, where what Windows allows us is divided by one figure ([`crate::vk::context::VkContext::texture_room`]):
+/// what textures leave free of it, what streamed models leave, and how much textures clear for models at a time.
+pub(crate) const TEXTURES_LEAVE: u64 = 128 << 20;
+#[cfg(windows)]
+const MODELS_LEAVE: u64 = 128 << 20;
+#[cfg(windows)]
+const MODELS_AT_ONCE: u64 = 128 << 20;
+
 pub struct PagerHeap {
+    /// The room is what Windows allows, not what the card has unused.
+    pub divided: bool,
     pub capacity: u64,
     pub rdna: crate::vk::host::Rdna,
     pub budget: crate::residency::HeapBudget,
+    /// What this process holds beyond what Windows allows it.
+    pub beyond: u64,
 }
 
 pub const GTT_BIND_FLOOR: u64 = 512 << 20;
@@ -2984,7 +3040,13 @@ fn share_leaves(room: crate::residency::HeapBudget, few_stops: bool) -> u64 {
 }
 
 impl PagerHeap {
+    /// The figures to go by: by those of the card, memory another program holds would count twice.
+    pub fn sample(&self, sample: crate::d3d12x::accounts::BudgetSample) -> crate::d3d12x::accounts::BudgetSample {
+        if self.divided { crate::d3d12x::accounts::BudgetSample { vram_total: 0, evicted_vram: 0, ..sample } } else { sample }
+    }
+
     pub fn room(&self, sample: crate::d3d12x::accounts::BudgetSample, request: PagerRequest) -> u64 {
+        let sample = self.sample(sample);
         if matches!(request, PagerRequest::Prefetch) {
             return self.budget.optional(sample);
         }
@@ -3019,6 +3081,16 @@ pub fn shared_streaming_pool(bytes: u64) -> Option<u32> {
     pool_leaving(bytes, true, true, spare, Origin::TitlePages, true).map(|(id, _)| id)
 }
 
+/// Whether textures have little room left on the card, so that it is worth work of the card to clear some.
+pub fn card_runs_short() -> bool {
+    const LITTLE: u64 = 512 << 20;
+    let room = get().and_then(|um| {
+        let kind = um.kept_cpu_kind()? as usize;
+        um.ctx.texture_room(um.ctx.memory_properties.memoryTypes[kind].heapIndex)
+    });
+    room.is_some_and(|room| room.available() < LITTLE)
+}
+
 pub fn pager_heap() -> Option<PagerHeap> {
     let um = get()?;
     if !um.provider.shows_device_memory && um.lends().is_none()
@@ -3027,10 +3099,19 @@ pub fn pager_heap() -> Option<PagerHeap> {
         return None;
     }
     let heap = um.ctx.memory_properties.memoryTypes[um.kept_cpu_kind()? as usize].heapIndex;
+    #[cfg(windows)]
+    let room = Some(um.ctx).filter(|ctx| ctx.driver_id == crate::vk::ffi::VK_DRIVER_ID_MESA_RADV).and_then(|ctx| ctx.windows_room(heap)).map(|room| room.divided(MODELS_LEAVE / 2, MODELS_LEAVE));
+    #[cfg(not(windows))]
+    let room = None;
     Some(PagerHeap {
+        divided: room.is_some(),
+        beyond: if room.is_some() { allowance::BEYOND.load(Ordering::Relaxed) } else { 0 },
         capacity: um.ctx.memory_properties.memoryHeaps[heap as usize].size,
         rdna: um.ctx.host().menu.rdna,
-        budget: um.ctx.measured_heap(heap)?,
+        budget: match room {
+            Some(room) => room,
+            None => um.ctx.measured_heap(heap)?,
+        },
     })
 }
 
@@ -3041,6 +3122,8 @@ pub fn pager_memory(bytes: usize, request: PagerRequest) -> Option<(u64, usize)>
         return None;
     }
     let made = um.mapped_memory(bytes as u64, um.kept_cpu_kind()?, crate::footprint::Site::PagerSlab)?;
+    // SAFETY: made just now.
+    unsafe { resting::need(um.ctx.device, made.0, resting::READ_OFTEN) };
     if let Some(arena) = um.lends() {
         arena.lend(made.0, bytes as u64);
     }
@@ -3072,6 +3155,8 @@ pub fn memory_for_keep_cpu(bytes: usize, site: crate::footprint::Site) -> Option
         let arena = um.lends()?;
         let kind = um.kept_cpu_kind()?;
         let (memory, cpu) = um.mapped_memory(bytes, kind, site)?;
+        // SAFETY: made just now.
+        unsafe { resting::need(um.ctx.device, memory, resting::STAYS) };
         arena.lend(memory, bytes);
         return Some(KeepCpuMemory { memory, cpu, kind });
     }
@@ -4165,6 +4250,7 @@ fn residency() {
     let mut mirror = Mirror::default();
     let mut load = Load::default();
     let mut pace = Pace::default();
+    let mut rests = resting::Rests::default();
     loop {
         arena::pause(RESIDENCY_PERIOD);
         TICK.fetch_add(1, Ordering::Relaxed);
@@ -4180,6 +4266,7 @@ fn residency() {
             memory.settle(&crate::console_side::lanes_stopped);
             arena::keep(um, um.graphics_parameters());
             um.trim_card();
+            rests.pass(um, memory);
             continue;
         }
         if let Some(um) = get()

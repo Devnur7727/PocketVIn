@@ -82,6 +82,8 @@ impl<const N: usize> Shared<N> {
             });
             return None;
         }
+        #[cfg(windows)]
+        ci.iter().zip(images).for_each(|(ci, image)| crate::vk::broken_layers::tell_of_image(ctx, ci, image));
         let reqs = images.map(|image| {
             let mut r = VkMemoryRequirements::default();
             unsafe { (ctx.dev.get_image_memory_requirements)(ctx.device, image, &mut r) };

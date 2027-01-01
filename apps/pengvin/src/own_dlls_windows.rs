@@ -19,8 +19,28 @@ unsafe extern "system" {
 }
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
+/// ReShade joins every Vulkan program it was told of: it belongs in the title, not in the launcher or where shaders
+/// are made. Its own setting for that, taken back in the title, which has the launcher's environment.
+fn reshade_in_the_title_only() {
+    const OFF: &str = "DISABLE_VK_LAYER_reshade_1";
+    const OURS: &str = "PENGVIN_RESHADE_OFF";
+    // SAFETY: nothing else of the program runs yet.
+    unsafe {
+        if !super::maps_the_title() {
+            if std::env::var_os(OFF).is_none() {
+                std::env::set_var(OFF, "1");
+                std::env::set_var(OURS, "1");
+            }
+        } else if std::env::var_os(OURS).is_some() {
+            std::env::remove_var(OFF);
+            std::env::remove_var(OURS);
+        }
+    }
+}
+
 /// Before anything else of the program runs.
 pub fn load() {
+    reshade_in_the_title_only();
     let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
     let beside = |name: &str| folder.as_ref().is_some_and(|folder| folder.join(name).exists());
     let mut over = Vec::new();

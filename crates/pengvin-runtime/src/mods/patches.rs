@@ -1152,7 +1152,11 @@ impl RuntimeHooks {
                 if !matches_title(target, exp) {
                     return Err(E::BytesDiffer);
                 }
-                (exp.to_vec(), Prologue::decode(target, exp).ok_or(E::Unsupported)?)
+                match Prologue::decode(target, exp) {
+                    Some(prologue) => (exp.to_vec(), prologue),
+                    // A mod may name bytes that end inside an instruction: only what it compares, not what moves.
+                    None => Prologue::read(target).map_err(|_why| E::Unsupported)?,
+                }
             }
             None => Prologue::read(target).map_err(|_why| E::Unsupported)?,
         };
@@ -1781,6 +1785,29 @@ mod tests {
     fn bytes_at(at: usize) -> [u8; 6] {
         // SAFETY: a readable test code page.
         unsafe { (at as *const [u8; 6]).read() }
+    }
+
+    #[test]
+    fn expected_bytes_may_end_inside_an_instruction() {
+        static A: AtomicUsize = AtomicUsize::new(0);
+        extern "win64" fn plus_100(a: u32, b: u32) -> u32 {
+            via(&A, a, b) + 100
+        }
+        // sub rsp, 28h; lea r8, [rip]; lea eax, [rcx + rdx]; add rsp, 28h; ret
+        let code = [
+            0x48, 0x83, 0xec, 0x28, 0x4c, 0x8d, 0x05, 0, 0, 0, 0, 0x8d, 0x04, 0x11, 0x48, 0x83, 0xc4, 0x28, 0xc3,
+        ];
+        let target = pengvin_linux::mem::code(&code).unwrap().as_ptr() as usize;
+        let hooks = RuntimeHooks::new();
+        let detour = plus_100 as *const () as usize;
+        let other = [0x48, 0x83, 0xec, 0x28, 0x4c, 0x8b];
+        assert_eq!(
+            hooks.install_chained("mod-a", target, Some(&other), detour, Some(&A)),
+            Err(RuntimeDetourError::BytesDiffer)
+        );
+        hooks.install_chained("mod-a", target, Some(&code[..6]), detour, Some(&A)).unwrap();
+        assert_eq!(via(&AtomicUsize::new(target), 2, 5), 107);
+        assert_eq!(via(&A, 2, 5), 7);
     }
 
     #[test]

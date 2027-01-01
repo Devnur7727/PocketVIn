@@ -11561,7 +11561,7 @@ index b43273b8..f896b8bc 100644
  
     /* robustBufferAccess is relaxed enough to allow this (in combination with the alignment/size
 diff --git a/src/amd/vulkan/radv_device.c b/src/amd/vulkan/radv_device.c
-index 07e5fb4c..c6064ea4 100644
+index 07e5fb4c..dc145ba1 100644
 --- a/src/amd/vulkan/radv_device.c
 +++ b/src/amd/vulkan/radv_device.c
 @@ -27,6 +27,7 @@
@@ -11691,7 +11691,19 @@ index 07e5fb4c..c6064ea4 100644
  #else
     const struct radv_physical_device *pdev = radv_device_physical(device);
     const struct radv_instance *instance = radv_physical_device_instance(pdev);
-@@ -1410,6 +1453,7 @@ radv_destroy_device(struct radv_device *device, const VkAllocationCallbacks *pAl
+@@ -1402,6 +1445,11 @@ radv_destroy_device(struct radv_device *device, const VkAllocationCallbacks *pAl
+    for (unsigned i = 0; i < device->queue_count; i++)
+       radv_queue_finish(&device->queues[i]);
+    vk_free(&device->vk.alloc, device->queues);
++   if (device->wsi_signal_queue) {
++      radv_queue_finish(device->wsi_signal_queue);
++      vk_free(&device->vk.alloc, device->wsi_signal_queue);
++   }
++
+    if (device->private_sdma_queue != VK_NULL_HANDLE) {
+       radv_queue_finish(device->private_sdma_queue);
+       vk_free(&device->vk.alloc, device->private_sdma_queue);
+@@ -1410,6 +1458,7 @@ radv_destroy_device(struct radv_device *device, const VkAllocationCallbacks *pAl
     _mesa_hash_table_destroy(device->rt_handles, NULL);
  
     radv_device_finish_meta(device);
@@ -11699,7 +11711,7 @@ index 07e5fb4c..c6064ea4 100644
     radv_device_finish_tools(device);
     radv_device_finish_memory_cache(device);
  
-@@ -1477,6 +1521,7 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
+@@ -1477,6 +1526,7 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
        return result;
     }
  
@@ -11707,7 +11719,7 @@ index 07e5fb4c..c6064ea4 100644
     result = radv_create_winsys(device);
     if (result != VK_SUCCESS)
        goto fail;
-@@ -1549,6 +1594,9 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
+@@ -1549,6 +1599,9 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
  
     device->vk.sync = device->ws->get_sync_provider(device->ws);
  
@@ -11717,7 +11729,7 @@ index 07e5fb4c..c6064ea4 100644
     /* Disable unordered submits when SQTT queue events are enabled because queue present events
      * might be missing otherwise.
      */
-@@ -1674,9 +1722,14 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
+@@ -1674,9 +1727,14 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
     /* Keep shader info for GPU hangs debugging. */
     device->keep_shader_info = radv_device_fault_detection_enabled(device) || radv_trap_handler_enabled();
  
@@ -11733,7 +11745,7 @@ index 07e5fb4c..c6064ea4 100644
     result = radv_device_init_tools(device);
     if (result != VK_SUCCESS)
        goto fail;
-@@ -1860,6 +1913,24 @@ radv_gfx11_set_db_render_control(const struct radv_device *device, unsigned num_
+@@ -1860,6 +1918,24 @@ radv_gfx11_set_db_render_control(const struct radv_device *device, unsigned num_
     *db_render_control |= S_028000_MAX_ALLOWED_TILES_IN_WAVE(max_allowed_tiles_in_wave);
  }
  
@@ -11758,7 +11770,7 @@ index 07e5fb4c..c6064ea4 100644
  VKAPI_ATTR VkResult VKAPI_CALL
  radv_GetMemoryFdKHR(VkDevice _device, const VkMemoryGetFdInfoKHR *pGetFdInfo, int *pFD)
  {
-@@ -1886,6 +1957,7 @@ radv_GetMemoryFdKHR(VkDevice _device, const VkMemoryGetFdInfoKHR *pGetFdInfo, in
+@@ -1886,6 +1962,7 @@ radv_GetMemoryFdKHR(VkDevice _device, const VkMemoryGetFdInfoKHR *pGetFdInfo, in
        return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
     return VK_SUCCESS;
  }
@@ -11766,13 +11778,13 @@ index 07e5fb4c..c6064ea4 100644
  
  static uint32_t
  radv_compute_valid_memory_types_attempt(struct radv_physical_device *pdev, enum radeon_bo_domain domains,
-@@ -1929,8 +2001,38 @@ radv_compute_valid_memory_types(struct radv_device *device, enum radeon_bo_domai
+@@ -1929,8 +2006,38 @@ radv_compute_valid_memory_types(struct radv_device *device, enum radeon_bo_domai
     }
  
     /* Avoid 32-bit memory types for shared memory. */
 -   return bits & device->memory_types_allowed & ~pdev->memory_types_32bit;
 +   return bits & device->memory_types_allowed & ~pdev->memory_types_32bit & ~BITFIELD_BIT(pdev->memory_type_identity);
-+}
+ }
 +
 +#ifdef _WIN32
 +VKAPI_ATTR VkResult VKAPI_CALL
@@ -11801,12 +11813,12 @@ index 07e5fb4c..c6064ea4 100644
 +       */
 +      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
 +   }
- }
++}
 +#else
  VKAPI_ATTR VkResult VKAPI_CALL
  radv_GetMemoryFdPropertiesKHR(VkDevice _device, VkExternalMemoryHandleTypeFlagBits handleType, int fd,
                                VkMemoryFdPropertiesKHR *pMemoryFdProperties)
-@@ -1958,6 +2060,7 @@ radv_GetMemoryFdPropertiesKHR(VkDevice _device, VkExternalMemoryHandleTypeFlagBi
+@@ -1958,6 +2065,7 @@ radv_GetMemoryFdPropertiesKHR(VkDevice _device, VkExternalMemoryHandleTypeFlagBi
        return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
     }
  }
@@ -11815,7 +11827,7 @@ index 07e5fb4c..c6064ea4 100644
  VkResult
  radv_device_set_pstate(struct radv_device *device, bool enable, uint64_t timeout)
 diff --git a/src/amd/vulkan/radv_device.h b/src/amd/vulkan/radv_device.h
-index d7c64163..8741e055 100644
+index d7c64163..e329ed2c 100644
 --- a/src/amd/vulkan/radv_device.h
 +++ b/src/amd/vulkan/radv_device.h
 @@ -137,6 +137,15 @@ struct radv_shader_abort_data {
@@ -11847,7 +11859,16 @@ index d7c64163..8741e055 100644
     /* Trap handler. */
     struct radv_shader *trap_handler_shader;
     struct radeon_winsys_bo *tma_bo; /* Trap Memory Address */
-@@ -385,6 +400,8 @@ VkResult radv_device_init_utrace(struct radv_device *device);
+@@ -274,6 +289,8 @@ struct radv_device {
+ 
+    /* Prime blit sdma queue */
+    struct radv_queue *private_sdma_queue;
++   struct radv_queue *wsi_signal_queue;
++   bool wsi_signal_failed;
+ 
+    struct radv_shader_part_cache vs_prologs;
+    struct radv_shader_part *simple_vs_prologs[MAX_VERTEX_ATTRIBS];
+@@ -385,6 +402,8 @@ VkResult radv_device_init_utrace(struct radv_device *device);
  
  void radv_device_finish_utrace(struct radv_device *device);
  
@@ -11857,7 +11878,7 @@ index d7c64163..8741e055 100644
  
  void radv_device_finish_anti_lag(struct radv_device *device);
 diff --git a/src/amd/vulkan/radv_device_memory.c b/src/amd/vulkan/radv_device_memory.c
-index d6070fa8..586ffb84 100644
+index d6070fa8..3e4bbe9d 100644
 --- a/src/amd/vulkan/radv_device_memory.c
 +++ b/src/amd/vulkan/radv_device_memory.c
 @@ -13,8 +13,16 @@
@@ -12032,7 +12053,7 @@ index d6070fa8..586ffb84 100644
     *pMem = radv_device_memory_to_handle(mem);
     radv_rmv_log_heap_create(device, *pMem, is_internal, mem->vk.alloc_flags);
  
-@@ -295,6 +417,384 @@ radv_FreeMemory(VkDevice _device, VkDeviceMemory _mem, const VkAllocationCallbac
+@@ -295,6 +417,418 @@ radv_FreeMemory(VkDevice _device, VkDeviceMemory _mem, const VkAllocationCallbac
     radv_free_memory(device, pAllocator, mem);
  }
  
@@ -12309,6 +12330,18 @@ index d6070fa8..586ffb84 100644
 +   return VK_SUCCESS;
 +}
 +
++#ifdef _WIN32
++bool radv_wddm2_bo_priority(struct radeon_winsys_bo *bo, unsigned level);
++
++/* How much the memory is needed on the card when that runs short, 0 (first to leave) to 4; false where Windows refuses. */
++static VKAPI_ATTR VkBool32 VKAPI_CALL
++radv_SetMemoryNeedPENGVIN(UNUSED VkDevice device, VkDeviceMemory _memory, uint32_t level)
++{
++   VK_FROM_HANDLE(radv_device_memory, memory, _memory);
++   return radv_wddm2_bo_priority(memory->bo, level);
++}
++#endif
++
 +static const uint64_t radv_pv_no_cuts[2] = {0, 0};
 +const uint64_t *radv_pv_live = radv_pv_no_cuts;
 +
@@ -12317,6 +12350,23 @@ index d6070fa8..586ffb84 100644
 +{
 +   __atomic_store_n(&radv_pv_live, live ? live : radv_pv_no_cuts, __ATOMIC_RELAXED);
 +}
++
++#ifdef _WIN32
++bool wsi_win32_hold_present(VkSwapchainKHR swapchain);
++VkResult wsi_win32_show_held_present(VkSwapchainKHR swapchain);
++
++static VKAPI_ATTR VkBool32 VKAPI_CALL
++radv_HoldNextPresentPENGVIN(UNUSED VkDevice device, VkSwapchainKHR swapchain)
++{
++   return wsi_win32_hold_present(swapchain);
++}
++
++static VKAPI_ATTR VkResult VKAPI_CALL
++radv_ShowHeldPresentPENGVIN(UNUSED VkDevice device, VkSwapchainKHR swapchain)
++{
++   return wsi_win32_show_held_present(swapchain);
++}
++#endif
 +
 +VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 +radv_GetDeviceProcAddr(VkDevice _device, const char *pName)
@@ -12342,6 +12392,11 @@ index d6070fa8..586ffb84 100644
 +      {"vkGetShaderOrderPENGVIN", (PFN_vkVoidFunction)radv_GetShaderOrderPENGVIN},
 +      {"vkGetContextKeyPENGVIN", (PFN_vkVoidFunction)radv_GetContextKeyPENGVIN},
 +      {"vkCmdWarmPENGVIN", (PFN_vkVoidFunction)radv_CmdWarmPENGVIN},
++#ifdef _WIN32
++      {"vkSetMemoryNeedPENGVIN", (PFN_vkVoidFunction)radv_SetMemoryNeedPENGVIN},
++      {"vkHoldNextPresentPENGVIN", (PFN_vkVoidFunction)radv_HoldNextPresentPENGVIN},
++      {"vkShowHeldPresentPENGVIN", (PFN_vkVoidFunction)radv_ShowHeldPresentPENGVIN},
++#endif
 +   };
 +
 +   if (pName && strstr(pName, "PENGVIN")) {
@@ -12417,7 +12472,7 @@ index d6070fa8..586ffb84 100644
  VKAPI_ATTR VkResult VKAPI_CALL
  radv_MapMemory2(VkDevice _device, const VkMemoryMapInfo *pMemoryMapInfo, void **ppData)
  {
-@@ -355,7 +855,7 @@ VKAPI_ATTR uint64_t VKAPI_CALL
+@@ -355,7 +889,7 @@ VKAPI_ATTR uint64_t VKAPI_CALL
  radv_GetDeviceMemoryOpaqueCaptureAddress(VkDevice device, const VkDeviceMemoryOpaqueCaptureAddressInfo *pInfo)
  {
     VK_FROM_HANDLE(radv_device_memory, mem, pInfo->memory);
@@ -12544,7 +12599,7 @@ index f6887689..040a915f 100644
        flags = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
        compat_flags = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
 diff --git a/src/amd/vulkan/radv_image.c b/src/amd/vulkan/radv_image.c
-index 91eaeecc..8f7fbca1 100644
+index 91eaeecc..e558b28f 100644
 --- a/src/amd/vulkan/radv_image.c
 +++ b/src/amd/vulkan/radv_image.c
 @@ -405,10 +405,13 @@ radv_get_bo_metadata_word1(const struct radv_device *device)
@@ -12721,7 +12776,38 @@ index 91eaeecc..8f7fbca1 100644
  
        if (!create_info.no_metadata_planes && !create_info.bo_metadata && plane_count == 1 && !mod_info)
           radv_image_alloc_single_sample_cmask(device, image, &image->planes[plane].surface);
-@@ -1862,6 +1927,17 @@ radv_BindImageMemory2(VkDevice _device, uint32_t bindInfoCount, const VkBindImag
+@@ -1732,6 +1797,14 @@ radv_image_is_renderable(const struct radv_physical_device *pdev, const struct r
+    return true;
+ }
+ 
++#define VK_STRUCTURE_TYPE_IMAGE_MADE_PENGVIN 0x50564d01u
++
++typedef struct VkImageMadePENGVIN {
++   VkStructureType sType;
++   const void *pNext;
++   VkImage image;
++} VkImageMadePENGVIN;
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ radv_CreateImage(VkDevice _device, const VkImageCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator,
+                  VkImage *pImage)
+@@ -1749,6 +1822,15 @@ radv_CreateImage(VkDevice _device, const VkImageCreateInfo *pCreateInfo, const V
+    if (wsi_common_is_swapchain_image(pCreateInfo))
+       return wsi_common_create_swapchain_image(pdev->vk.wsi_device, pCreateInfo, pImage);
+ 
++   /* An image one of our private calls has made (vkCreateShadowPairPENGVIN), told again by the call every layer watches:
++    * it is that image. A layer that keeps books, such as ReShade, does not know it otherwise and falls over it. */
++   for (const VkBaseInStructure *ext = pCreateInfo->pNext; ext; ext = ext->pNext) {
++      if ((uint32_t)ext->sType == VK_STRUCTURE_TYPE_IMAGE_MADE_PENGVIN) {
++         *pImage = ((const VkImageMadePENGVIN *)(const void *)ext)->image;
++         return VK_SUCCESS;
++      }
++   }
++
+    const struct wsi_image_create_info *wsi_info = vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
+    bool scanout = wsi_info && wsi_info->scanout;
+    bool prime_blit_src = wsi_info && wsi_info->blit_src;
+@@ -1862,6 +1944,17 @@ radv_BindImageMemory2(VkDevice _device, uint32_t bindInfoCount, const VkBindImag
  
        radv_GetImageMemoryRequirements2(_device, &info, &reqs);
  
@@ -13751,7 +13837,7 @@ index f0f8832f..a649d87c 100644
  
  VkResult radv_pc_init_query_pool(struct radv_physical_device *pdev, const VkQueryPoolCreateInfo *pCreateInfo,
 diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
-index dbc03c96..9943c68d 100644
+index dbc03c96..81eb6dd0 100644
 --- a/src/amd/vulkan/radv_physical_device.c
 +++ b/src/amd/vulkan/radv_physical_device.c
 @@ -29,12 +29,15 @@
@@ -13833,7 +13919,38 @@ index dbc03c96..9943c68d 100644
  static bool
  radv_cooperative_matrix2_nv_enabled(const struct radv_physical_device *pdev)
  {
-@@ -647,6 +671,20 @@ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
+@@ -444,6 +468,21 @@ radv_get_vram_size(struct radv_physical_device *pdev)
+    return total_size - MIN2(total_size, (uint64_t)pdev->info.vram_vis_size_kb * 1024);
+ }
+ 
++/* A chip in the processor whose own share of the memory the processor does not reach (a handheld with 4 to 7 GB set
++ * apart and a window of 256 MB): such a share is told as it is, like a card without resizable BAR. As one with the rest
++ * it stood empty, and everything went into the few GB left to Windows. amdgpu on Linux reaches all of it.
++ */
++static bool
++radv_has_closed_carveout(const struct radv_physical_device *pdev)
++{
++#ifdef _WIN32
++   return !pdev->info.has_dedicated_vram && pdev->info.vram_size_kb > pdev->info.vram_vis_size_kb &&
++          pdev->info.vram_size_kb - pdev->info.vram_vis_size_kb >= 2u << 20;
++#else
++   return false;
++#endif
++}
++
+ static void
+ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
+ {
+@@ -455,7 +494,7 @@ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
+    pdev->memory_properties.memoryHeapCount = 0;
+    pdev->heaps = 0;
+ 
+-   if (!pdev->info.has_dedicated_vram) {
++   if (!pdev->info.has_dedicated_vram && !radv_has_closed_carveout(pdev)) {
+       const uint64_t total_size = gtt_size + visible_vram_size;
+ 
+       if (pdev->drirc.performance.enable_unified_heap_on_apu) {
+@@ -647,6 +686,20 @@ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
        pdev->memory_properties.memoryTypeCount = type_count;
     }
  
@@ -13854,7 +13971,7 @@ index dbc03c96..9943c68d 100644
     for (unsigned i = 0; i < type_count; ++i) {
        if (pdev->memory_flags[i] & RADEON_FLAG_32BIT)
           pdev->memory_types_32bit |= BITFIELD_BIT(i);
-@@ -713,13 +751,19 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+@@ -713,13 +766,19 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
        .KHR_dynamic_rendering_local_read = true,
        .KHR_extended_flags = true,
        .KHR_external_fence = true,
@@ -13877,7 +13994,7 @@ index dbc03c96..9943c68d 100644
        .KHR_fragment_shading_rate = pdev->info.gfx_level >= GFX10_3,
        .KHR_get_memory_requirements2 = true,
        .KHR_global_priority = true,
-@@ -863,7 +907,9 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+@@ -863,7 +922,9 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
        .EXT_extended_dynamic_state2 = true,
        .EXT_extended_dynamic_state3 = true,
        .EXT_external_memory_acquire_unmodified = true,
@@ -13887,7 +14004,7 @@ index dbc03c96..9943c68d 100644
        .EXT_external_memory_host = pdev->info.has_userptr,
        .EXT_fragment_shader_interlock = radv_has_pops(pdev),
        .EXT_global_priority = true,
-@@ -886,7 +932,7 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+@@ -886,7 +947,7 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
        .EXT_legacy_vertex_attributes = !pdev->use_llvm,
        .EXT_line_rasterization = true,
        .EXT_load_store_op_none = true,
@@ -13896,7 +14013,7 @@ index dbc03c96..9943c68d 100644
        .EXT_memory_budget = true,
        .EXT_memory_priority = true,
        .EXT_mesh_shader = radv_taskmesh_enabled(pdev),
-@@ -895,7 +941,11 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+@@ -895,7 +956,11 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
        .EXT_mutable_descriptor_type = true, /* Trivial promotion from VALVE. */
        .EXT_nested_command_buffer = true,
        .EXT_non_seamless_cube_map = true,
@@ -13908,7 +14025,7 @@ index dbc03c96..9943c68d 100644
  #ifndef _WIN32
        .EXT_physical_device_drm = true,
  #endif
-@@ -923,7 +973,7 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+@@ -923,7 +988,7 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
        .EXT_shader_atomic_float = true,
        .EXT_shader_atomic_float2 = true,
        .EXT_shader_demote_to_helper_invocation = true,
@@ -13917,7 +14034,7 @@ index dbc03c96..9943c68d 100644
        .EXT_shader_image_atomic_int64 = true,
        .EXT_shader_module_identifier = true,
        .EXT_shader_object = !pdev->use_llvm && !(RADV_DEBUG(instance, NO_ESO)),
-@@ -1224,7 +1274,7 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
+@@ -1224,7 +1289,7 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
  
        /* VK_EXT_shader_atomic_float */
        .shaderBufferFloat32Atomics = true,
@@ -13926,7 +14043,7 @@ index dbc03c96..9943c68d 100644
        .shaderBufferFloat64Atomics = true,
        .shaderBufferFloat64AtomicAdd = false,
        .shaderSharedFloat32Atomics = true,
-@@ -1284,7 +1334,7 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
+@@ -1284,7 +1349,7 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
        .shaderSubgroupUniformControlFlow = true,
  
        /* VK_EXT_map_memory_placed */
@@ -13935,7 +14052,7 @@ index dbc03c96..9943c68d 100644
        .memoryMapRangePlaced = false,
        .memoryUnmapReserve = true,
  
-@@ -1790,6 +1840,9 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+@@ -1790,6 +1855,9 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
  
     const bool has_fp16 = radv_shader_fp16_enabled(pdev);
     const bool enable_sparse = radv_sparse_enabled(pdev);
@@ -13945,7 +14062,7 @@ index dbc03c96..9943c68d 100644
  
     VkShaderStageFlags taskmesh_stages =
        radv_taskmesh_enabled(pdev) ? VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_TASK_BIT_EXT : 0;
-@@ -1936,8 +1989,15 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+@@ -1936,8 +2004,15 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
  
        /* Vulkan 1.1 */
        .driverID = VK_DRIVER_ID_MESA_RADV,
@@ -13962,7 +14079,7 @@ index dbc03c96..9943c68d 100644
        .subgroupSize = RADV_SUBGROUP_SIZE,
        .subgroupSupportedStages =
           VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT | taskmesh_stages | rt_stages,
-@@ -1952,7 +2012,7 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+@@ -1952,7 +2027,7 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
        .maxMultiviewInstanceIndex = INT_MAX,
        .protectedNoFault = false,
        .maxPerSetDescriptors = RADV_MAX_PER_SET_DESCRIPTORS,
@@ -13971,7 +14088,7 @@ index dbc03c96..9943c68d 100644
  
        /* Vulkan 1.2 */
        /* On AMD hardware, denormals and rounding modes for fp16/fp64 are
-@@ -2068,7 +2128,12 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+@@ -2068,7 +2143,12 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
        .storageTexelBufferOffsetSingleTexelAlignment = true,
        .uniformTexelBufferOffsetAlignmentBytes = 4,
        .uniformTexelBufferOffsetSingleTexelAlignment = true,
@@ -13985,7 +14102,7 @@ index dbc03c96..9943c68d 100644
  
        /* Vulkan 1.4 */
        .lineSubPixelPrecisionBits = 4,
-@@ -2139,8 +2204,13 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+@@ -2139,8 +2219,13 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
            */
           pdev->info.family != CHIP_NAVI21 && pdev->info.family != CHIP_NAVI22 && pdev->info.family != CHIP_VANGOGH,
  
@@ -14000,7 +14117,7 @@ index dbc03c96..9943c68d 100644
        .pciDomain = pdev->bus_info.domain,
        .pciBus = pdev->bus_info.bus,
        .pciDevice = pdev->bus_info.dev,
-@@ -2422,7 +2492,11 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+@@ -2422,7 +2507,11 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
  
     memcpy(p->deviceUUID, pdev->device_uuid, VK_UUID_SIZE);
     memcpy(p->driverUUID, pdev->driver_uuid, VK_UUID_SIZE);
@@ -14013,7 +14130,7 @@ index dbc03c96..9943c68d 100644
  
     snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE, "radv");
     snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "Mesa " PACKAGE_VERSION MESA_GIT_SHA1 "%s",
-@@ -2595,18 +2669,65 @@ radv_init_dri_options(struct radv_physical_device *pdev)
+@@ -2595,18 +2684,65 @@ radv_init_dri_options(struct radv_physical_device *pdev)
     }
  }
  
@@ -14085,7 +14202,7 @@ index dbc03c96..9943c68d 100644
     drmVersionPtr version;
  
     fd = open(path, O_RDWR | O_CLOEXEC);
-@@ -2648,6 +2769,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+@@ -2648,6 +2784,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
  
     if (RADV_DEBUG(instance, STARTUP))
        fprintf(stderr, "radv: info: Found device '%s'.\n", path);
@@ -14093,7 +14210,7 @@ index dbc03c96..9943c68d 100644
  
     struct radv_physical_device *pdev =
        vk_zalloc2(&instance->vk.alloc, NULL, sizeof(*pdev), 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
-@@ -2672,6 +2794,11 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+@@ -2672,6 +2809,11 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
  
     pdev->drm_device_type = drm_device_type;
  
@@ -14105,7 +14222,7 @@ index dbc03c96..9943c68d 100644
     const bool is_virtio =
        pdev->drm_device_type == RADV_DRM_DEVICE_AMDGPU_VPIPE || pdev->drm_device_type == RADV_DRM_DEVICE_VIRTIO;
  
-@@ -2726,6 +2853,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+@@ -2726,6 +2868,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
        if (fd != -1)
           pdev->wsi_syncobj_fd = os_dupfd_cloexec(fd);
     }
@@ -14113,7 +14230,7 @@ index dbc03c96..9943c68d 100644
  
     /* Allow all devices on a virtual winsys, otherwise do a basic support check. */
     if (!radv_is_gpu_supported(&pdev->info)) {
-@@ -2789,9 +2917,9 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+@@ -2789,9 +2932,9 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
  
     pdev->dcc_msaa_allowed = (instance->perftest_flags & RADV_PERFTEST_DCC_MSAA);
  
@@ -14125,7 +14242,7 @@ index dbc03c96..9943c68d 100644
  
     pdev->use_hiz = !(RADV_DEBUG(instance, NO_HIZ));
  
-@@ -2827,9 +2955,24 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+@@ -2827,9 +2970,24 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
                              instance->perftest_flags & RADV_PERFTEST_NGGC) &&
                             !(RADV_DEBUG(instance, NO_NGGC));
  
@@ -14134,15 +14251,15 @@ index dbc03c96..9943c68d 100644
 +    * Windows KMD gives contexts none, so count them in memory there, like GFX11+.
 +    */
 +   pdev->use_gds_shader_queries = pdev->info.gfx_level < GFX11 && pdev->drm_device_type != RADV_DRM_DEVICE_WDDM2;
-+
+ 
+-   pdev->emulate_mesh_shader_queries = pdev->info.gfx_level == GFX10_3;
 +   /* When counted in memory, the primitives emitted by NGG geometry shaders go to a buffer of the
 +    * command buffer, which secondary command buffers inheriting a pipeline statistics query can't
 +    * reach. So without GDS, geometry shaders use the legacy path, which the hardware counts, as AMD's
 +    * Windows driver does.
 +    */
 +   pdev->use_ngg_gs = pdev->use_ngg && (pdev->info.gfx_level >= GFX11 || pdev->use_gds_shader_queries);
- 
--   pdev->emulate_mesh_shader_queries = pdev->info.gfx_level == GFX10_3;
++
 +   pdev->emulate_ngg_gs_query_pipeline_stat = pdev->use_ngg_gs && pdev->info.gfx_level < GFX11;
 +
 +   /* The emulated mesh shader queries include the task shader invocations, which are counted in GDS
@@ -14152,7 +14269,7 @@ index dbc03c96..9943c68d 100644
  
     /* PKT3_LOAD_SH_REG_INDEX is supported on GFX8+, but it hangs with compute queues until GFX10.3. */
     pdev->load_grid_size_from_user_sgpr = pdev->info.gfx_level >= GFX10_3;
-@@ -2868,6 +3011,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+@@ -2868,6 +3026,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
     radv_physical_device_get_supported_extensions(pdev, &pdev->vk.supported_extensions);
     radv_physical_device_get_features(pdev, &pdev->vk.supported_features);
  
@@ -14160,7 +14277,7 @@ index dbc03c96..9943c68d 100644
     struct stat primary_stat = {0}, render_stat = {0};
  
     pdev->available_nodes = drm_device->available_nodes;
-@@ -2888,6 +3032,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+@@ -2888,6 +3047,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
        goto fail;
     }
     pdev->render_devid = render_stat.st_rdev;
@@ -14168,7 +14285,7 @@ index dbc03c96..9943c68d 100644
  
     if (radv_device_get_cache_uuid(pdev, pdev->cache_uuid)) {
        result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED, "cannot generate UUID");
-@@ -2943,19 +3088,22 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+@@ -2943,19 +3103,22 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
  
     *pdev_out = pdev;
  
@@ -14192,7 +14309,7 @@ index dbc03c96..9943c68d 100644
  }
  
  VkResult
-@@ -2977,7 +3125,7 @@ create_drm_physical_device(struct vk_instance *vk_instance, struct _drmDevice *d
+@@ -2977,7 +3140,7 @@ create_drm_physical_device(struct vk_instance *vk_instance, struct _drmDevice *d
     if (!supported_device)
        return VK_ERROR_INCOMPATIBLE_DRIVER;
  
@@ -14201,7 +14318,7 @@ index dbc03c96..9943c68d 100644
                                            (struct radv_physical_device **)out);
  #else
     return VK_SUCCESS;
-@@ -3002,6 +3150,22 @@ radv_queue_family_protected_flag(const struct radv_physical_device *pdev, enum r
+@@ -3002,6 +3165,22 @@ radv_queue_family_protected_flag(const struct radv_physical_device *pdev, enum r
     }
  }
  
@@ -14224,8 +14341,12 @@ index dbc03c96..9943c68d 100644
  static void
  radv_get_physical_device_queue_family_properties(struct radv_physical_device *pdev, uint32_t *pCount,
                                                   VkQueueFamilyProperties **pQueueFamilyProperties)
-@@ -3219,10 +3383,49 @@ struct radeon_winsys_heap_info {
+@@ -3217,12 +3396,83 @@ struct radeon_winsys_heap_info {
+    uint64_t vram_vis_usage;
+    uint64_t allocated_gtt;
     uint64_t gtt_usage;
++   uint64_t left;       /* what Windows still allows this process, where it keeps one count for all memory */
++   uint64_t card_usage; /* what all programs hold on the card */
  };
  
 +static uint64_t
@@ -14233,6 +14354,23 @@ index dbc03c96..9943c68d 100644
 +{
 +   /* radv_physical_device_init_mem_types() creates the heaps in the order of their bits. */
 +   return pdev->heaps & heap ? pdev->memory_properties.memoryHeaps[util_bitcount(pdev->heaps & (heap - 1))].size : 0;
++}
++
++/* What counts as used of a heap of `size`, where the card holds `held` and Windows still allows this process `left`.
++ * Far from Windows' limit it is what the card holds: what other programs only reserve is ours to use. Near the limit it
++ * is what Windows leaves, as there it moves memory out and the card itself never looks full. In between it passes over
++ * evenly.
++ */
++static uint64_t
++radv_wanted_on_card(uint64_t size, uint64_t held, uint64_t left)
++{
++   const uint64_t margin = size / 32 + (96ull << 20);
++   const uint64_t unused = size - MIN2(size, held);
++
++   if (left >= 2 * margin || left >= unused)
++      return size - unused;
++   const uint64_t over = left > margin ? left - margin : 0;
++   return size - (left + (uint64_t)((double)(unused - left) * over / margin));
 +}
 +
  static void
@@ -14253,6 +14391,8 @@ index dbc03c96..9943c68d 100644
 +   /* The budget computation expects the usage of all processes. Windows reports this process's usage
 +    * and budget instead, so report everything but the remaining budget of this process as used.
 +    */
++   info.local_usage -= MIN2(info.local_usage, info.resting);
++   info.card_usage -= MIN2(info.card_usage, info.resting);
 +   const uint64_t local_free = info.local_budget - MIN2(info.local_budget, info.local_usage);
 +   const uint64_t non_local_free = info.non_local_budget - MIN2(info.non_local_budget, info.non_local_usage);
 +   const uint64_t vram_size = radv_heap_size(pdev, RADV_HEAP_VRAM);
@@ -14268,13 +14408,50 @@ index dbc03c96..9943c68d 100644
 +    * what the card holds instead, as on Linux.
 +    */
 +   if (info.card_usage) {
-+      heap_info->vram_usage = MIN2(vram_size, info.card_usage);
-+      heap_info->vram_vis_usage = MIN2(vram_vis_size, info.card_usage);
++      heap_info->vram_usage = radv_wanted_on_card(vram_size, info.card_usage, local_free);
++      heap_info->vram_vis_usage = radv_wanted_on_card(vram_vis_size, info.card_usage, local_free);
++   }
++
++   /* For a chip in the processor Windows keeps one count for all the memory it uses and says 0 of 0 for the PC's: read
++    * as two counts, a third of the memory was always full.
++    */
++   heap_info->left = local_free + non_local_free;
++   heap_info->card_usage = info.card_usage;
++   if (!pdev->info.has_dedicated_vram && !radv_has_closed_carveout(pdev)) {
++      const uint64_t total = vram_vis_size + gtt_size;
++      heap_info->vram_vis_usage = total - MIN2(total, heap_info->left);
++      heap_info->gtt_usage = 0;
 +   }
  }
  #else
  static void
-@@ -3442,10 +3645,14 @@ radv_get_memory_budget_properties(VkPhysicalDevice physicalDevice,
+@@ -3303,6 +3553,25 @@ radv_get_memory_budget_properties(VkPhysicalDevice physicalDevice,
+     * Note that the application heap usages are not really accurate (eg.
+     * in presence of shared buffers).
+     */
++#ifdef _WIN32
++   if (radv_has_closed_carveout(pdev)) {
++      const uint64_t ours[] = {heap_info.allocated_vram, heap_info.allocated_gtt, heap_info.allocated_vram_vis};
++      const uint64_t carveout = (uint64_t)pdev->info.vram_size_kb * 1024;
++      unsigned heap = 0;
++
++      for (unsigned kind = 0; kind < ARRAY_SIZE(ours); kind++) {
++         if (!(pdev->heaps & (1u << kind)))
++            continue;
++         const uint64_t size = pdev->memory_properties.memoryHeaps[heap].size;
++         uint64_t left = heap_info.left;
++         if (kind != 1)
++            left = MIN2(left, carveout - MIN2(carveout, heap_info.card_usage));
++         memoryBudget->heapUsage[heap] = ours[kind];
++         memoryBudget->heapBudget[heap] = MAX2(MIN2(size, ours[kind] + left), 1);
++         heap++;
++      }
++   } else
++#endif
+    if (!pdev->info.has_dedicated_vram) {
+       if (pdev->drirc.performance.enable_unified_heap_on_apu) {
+          /* When the heaps are unified, only the visible VRAM heap is exposed on APUs. */
+@@ -3442,10 +3711,14 @@ radv_get_memory_budget_properties(VkPhysicalDevice physicalDevice,
              ++heap;
           }
  
@@ -14290,7 +14467,7 @@ index dbc03c96..9943c68d 100644
     /* The heapBudget value must be less than or equal to VkMemoryHeap::size for each heap. */
     for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
        memoryBudget->heapBudget[i] = MIN2(memory_properties->memoryHeaps[i].size, memoryBudget->heapBudget[i]);
-@@ -3692,7 +3899,7 @@ fill_array_sizes_structs(const struct radv_physical_device *pdev, struct __vk_ou
+@@ -3692,7 +3965,7 @@ fill_array_sizes_structs(const struct radv_physical_device *pdev, struct __vk_ou
      */
     struct matrix_prop prop;
  
@@ -16952,7 +17129,7 @@ index b4eef7ae..9485b81f 100644
     struct {
        uint32_t status_offset;
 diff --git a/src/amd/vulkan/radv_queue.c b/src/amd/vulkan/radv_queue.c
-index c006f875..fc661202 100644
+index c006f875..5ab099ab 100644
 --- a/src/amd/vulkan/radv_queue.c
 +++ b/src/amd/vulkan/radv_queue.c
 @@ -9,6 +9,14 @@
@@ -17614,8 +17791,8 @@ index c006f875..fc661202 100644
 +            l2_wb_pending = true;
 +            l2_deferred++;
 +         }
-+      }
-+
+       }
+ 
 +      if (l2_wb_pending && gfx12_l2_wb) {
 +         if (track_edges && num_submitted_cs < ARRAY_SIZE(edges))
 +            edges[num_submitted_cs] = NULL;
@@ -17632,8 +17809,8 @@ index c006f875..fc661202 100644
 +                    "radv: GFX12 deferred EndCB L2 WB: %u CBs deferred, %u mid-submit writebacks, %u submit-tail "
 +                    "writebacks\n",
 +                    now, p_atomic_read(&radv_gfx12_l2_defer_stats[1]), p_atomic_read(&radv_gfx12_l2_defer_stats[2]));
-       }
- 
++      }
++
 +      const bool last_submit = j + advance == cmd_buffer_count;
 +      submit.edges = track_edges && !submit_ace && num_submitted_cs <= ARRAY_SIZE(edges) ? edges : NULL;
 +      submit.is_gang = submit_ace;
@@ -17672,7 +17849,7 @@ index c006f875..fc661202 100644
        simple_mtx_unlock(&device->trace_mtx);
  
     return result;
-@@ -1864,9 +2172,27 @@ radv_queue_sparse_submit(struct vk_queue *vqueue, struct vk_queue_submit *submis
+@@ -1864,9 +2172,34 @@ radv_queue_sparse_submit(struct vk_queue *vqueue, struct vk_queue_submit *submis
  {
     struct radv_queue *queue = (struct radv_queue *)vqueue;
     struct radv_device *device = radv_queue_device(queue);
@@ -17689,6 +17866,13 @@ index c006f875..fc661202 100644
 +         .ip_type = AMD_IP_GFX,
 +      };
 +
++      if (device->ws->binds_begin && device->ws->binds_begin(queue->hw_ctx)) {
++         result = radv_queue_submit_bind_sparse_memory(queue, submission);
++         result = device->ws->binds_send(queue->hw_ctx, result, submission->wait_count, submission->waits,
++                                         submission->signal_count, submission->signals);
++         goto fail;
++      }
++
 +      result = device->ws->cs_submit(queue->hw_ctx, &submit, submission->wait_count, submission->waits, 0, NULL);
 +      if (result == VK_SUCCESS)
 +         result = radv_queue_submit_bind_sparse_memory(queue, submission);
@@ -17701,7 +17885,7 @@ index c006f875..fc661202 100644
     if (result != VK_SUCCESS)
        goto fail;
  
-@@ -1899,23 +2225,66 @@ fail:
+@@ -1899,23 +2232,66 @@ fail:
     return result;
  }
  
@@ -17733,8 +17917,7 @@ index c006f875..fc661202 100644
 +   const struct radv_physical_device *pdev = radv_device_physical(device);
 +   struct vk_queue_submit submit = *submission;
 +   VkResult result;
- 
--   VkResult result = radv_queue_submit_bind_sparse_memory(device, submission);
++
 +   /* WDDM2 virtual address updates only wait for the work queued on the context before them (see
 +    * radv_queue_sparse_submit()), so queue the waits of the submission first.
 +    */
@@ -17744,7 +17927,8 @@ index c006f875..fc661202 100644
 +         .ip_type = radv_queue_ring(queue),
 +         .queue_index = queue->vk.index_in_family,
 +      };
-+
+ 
+-   VkResult result = radv_queue_submit_bind_sparse_memory(device, submission);
 +      result = device->ws->cs_submit(queue->hw_ctx, &info, submit.wait_count, submit.waits, 0, NULL);
 +      if (result != VK_SUCCESS)
 +         goto fail;
@@ -17772,7 +17956,7 @@ index c006f875..fc661202 100644
     }
  
  fail:
-@@ -1959,6 +2328,7 @@ radv_queue_init(struct radv_device *device, struct radv_queue *queue, int idx,
+@@ -1959,6 +2335,7 @@ radv_queue_init(struct radv_device *device, struct radv_queue *queue, int idx,
     const struct radv_physical_device *pdev = radv_device_physical(device);
  
     queue->priority = radv_get_queue_global_priority(global_priority);
@@ -17780,7 +17964,7 @@ index c006f875..fc661202 100644
     queue->state.qf = vk_queue_to_radv(pdev, create_info->queueFamilyIndex);
  
     if (queue->state.qf == RADV_QUEUE_VIDEO_ENC && device->hw_vcn_enc_ctx)
-@@ -1966,7 +2336,19 @@ radv_queue_init(struct radv_device *device, struct radv_queue *queue, int idx,
+@@ -1966,7 +2343,19 @@ radv_queue_init(struct radv_device *device, struct radv_queue *queue, int idx,
     else
        queue->hw_ctx = device->hw_ctx[queue->priority];
  
@@ -17800,7 +17984,7 @@ index c006f875..fc661202 100644
     if (result != VK_SUCCESS)
        return result;
  
-@@ -1987,9 +2369,18 @@ radv_queue_init(struct radv_device *device, struct radv_queue *queue, int idx,
+@@ -1987,9 +2376,18 @@ radv_queue_init(struct radv_device *device, struct radv_queue *queue, int idx,
           goto fail;
     }
  
@@ -17820,7 +18004,7 @@ index c006f875..fc661202 100644
     } else {
        queue->vk.driver_submit = radv_queue_submit;
     }
-@@ -2015,6 +2406,8 @@ radv_queue_init(struct radv_device *device, struct radv_queue *queue, int idx,
+@@ -2015,6 +2413,8 @@ radv_queue_init(struct radv_device *device, struct radv_queue *queue, int idx,
     return VK_SUCCESS;
  fail:
     vk_queue_finish(&queue->vk);
@@ -17829,7 +18013,7 @@ index c006f875..fc661202 100644
     return result;
  }
  
-@@ -2028,12 +2421,18 @@ radv_queue_state_finish(struct radv_queue_state *queue, struct radv_device *devi
+@@ -2028,12 +2428,18 @@ radv_queue_state_finish(struct radv_queue_state *queue, struct radv_device *devi
        radv_destroy_cmd_stream(device, queue->initial_preamble_cs);
     if (queue->continue_preamble_cs)
        radv_destroy_cmd_stream(device, queue->continue_preamble_cs);
@@ -17848,7 +18032,7 @@ index c006f875..fc661202 100644
     if (queue->descriptor_bo)
        radv_bo_destroy(device, NULL, queue->descriptor_bo);
     if (queue->scratch_bo) {
-@@ -2099,6 +2498,9 @@ radv_queue_finish(struct radv_queue *queue)
+@@ -2099,6 +2505,9 @@ radv_queue_finish(struct radv_queue *queue)
  
     radv_queue_state_finish(&queue->state, device);
     vk_queue_finish(&queue->vk);
@@ -17893,7 +18077,7 @@ index bb4b4942..22bd3751 100644
  
     VkCommandPool utrace_command_pool;
 diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
-index e200bcbd..d94cafe8 100644
+index e200bcbd..684efc5c 100644
 --- a/src/amd/vulkan/radv_radeon_winsys.h
 +++ b/src/amd/vulkan/radv_radeon_winsys.h
 @@ -21,6 +21,7 @@
@@ -18012,7 +18196,7 @@ index e200bcbd..d94cafe8 100644
     void (*destroy)(struct radeon_winsys *ws);
  
     uint64_t (*query_value)(struct radeon_winsys *ws, enum radeon_value_id value);
-@@ -246,26 +299,74 @@ struct radeon_winsys {
+@@ -246,26 +299,80 @@ struct radeon_winsys {
     VkResult (*buffer_from_fd)(struct radeon_winsys *ws, int fd, unsigned priority, struct radeon_winsys_bo **out_bo,
                                uint64_t *alloc_size);
  
@@ -18055,6 +18239,12 @@ index e200bcbd..d94cafe8 100644
 +   VkResult (*buffer_virtual_bind)(struct radeon_winsys *ws, struct radeon_winsys_ctx *ctx, enum amd_ip_type ip_type,
 +                                   unsigned ring_index, struct radeon_winsys_bo *parent, uint64_t offset,
                                     uint64_t size, struct radeon_winsys_bo *bo, uint64_t bo_offset);
++   /* (PengVIn, Windows) The binds of one submission together: buffer_virtual_bind() only keeps them from
++    * binds_begin() on, and binds_send() makes them after the waits and before the signals.
++    */
++   bool (*binds_begin)(struct radeon_winsys_ctx *ctx);
++   VkResult (*binds_send)(struct radeon_winsys_ctx *ctx, VkResult kept, uint32_t wait_count,
++                          const struct vk_sync_wait *waits, uint32_t signal_count, const struct vk_sync_signal *signals);
  
     VkResult (*buffer_make_resident)(struct radeon_winsys *ws, struct radeon_winsys_bo *bo, bool resident);
  
@@ -18088,7 +18278,7 @@ index e200bcbd..d94cafe8 100644
     int (*ctx_set_pstate)(struct radeon_winsys_ctx *ctx, uint32_t pstate, uint64_t timeout);
  
     enum radeon_bo_domain (*cs_domain)(const struct radeon_winsys *ws);
-@@ -280,6 +381,10 @@ struct radeon_winsys {
+@@ -280,6 +387,10 @@ struct radeon_winsys {
  
     void (*cs_unchain)(struct ac_cmdbuf *cs);
  
@@ -18099,7 +18289,7 @@ index e200bcbd..d94cafe8 100644
     VkResult (*cs_finalize)(struct ac_cmdbuf *cs);
  
     void (*cs_grow)(struct ac_cmdbuf *cs, size_t min_size);
-@@ -313,6 +418,9 @@ struct radeon_winsys {
+@@ -313,6 +424,9 @@ struct radeon_winsys {
  
     bool (*bo_wait_for_idle)(struct radeon_winsys *ws, struct radeon_winsys_bo *bo);
  
@@ -18109,7 +18299,7 @@ index e200bcbd..d94cafe8 100644
     int (*get_fd)(struct radeon_winsys *ws);
  
     struct util_sync_provider *(*get_sync_provider)(struct radeon_winsys *ws);
-@@ -351,4 +459,10 @@ radv_buffer_map(struct radeon_winsys *ws, struct radeon_winsys_bo *bo)
+@@ -351,4 +465,10 @@ radv_buffer_map(struct radeon_winsys *ws, struct radeon_winsys_bo *bo)
     return ws->buffer_map(ws, bo, false, NULL);
  }
  
@@ -21864,7 +22054,7 @@ index 00000000..3280c647
 +
 +#endif
 diff --git a/src/amd/vulkan/radv_wsi.c b/src/amd/vulkan/radv_wsi.c
-index d862dad3..ae854bd8 100644
+index d862dad3..fc7fb182 100644
 --- a/src/amd/vulkan/radv_wsi.c
 +++ b/src/amd/vulkan/radv_wsi.c
 @@ -20,6 +20,9 @@
@@ -21885,10 +22075,59 @@ index d862dad3..ae854bd8 100644
  static void
  radv_wsi_set_memory_ownership(VkDevice _device, VkDeviceMemory _mem, VkBool32 ownership)
  {
-@@ -89,21 +93,31 @@ radv_wsi_get_prime_blit_queue(VkDevice _device)
+@@ -89,21 +93,80 @@ radv_wsi_get_prime_blit_queue(VkDevice _device)
     simple_mtx_unlock(&device->blit_queue_mtx);
     return NULL;
  }
++#endif
++
++#ifdef _WIN32
++/* The queue whose signals tell D3D12 that a picture is ready: a compute queue with a context of its own, so nothing
++ * of the application's lies in front of them. PV_WSI_ASIDE=0: the application's queue.
++ */
++static struct vk_queue *
++radv_wsi_get_signal_queue(VkDevice _device)
++{
++   VK_FROM_HANDLE(radv_device, device, _device);
++   struct radv_physical_device *pdev = radv_device_physical(device);
++   static int8_t off = -1;
++   if (off < 0) {
++      const char *text = getenv("PV_WSI_ASIDE");
++      off = text && !strcmp(text, "0");
++   }
++   if (off || pdev->drm_device_type != RADV_DRM_DEVICE_WDDM2)
++      return NULL;
++
++   simple_mtx_lock(&device->blit_queue_mtx);
++   if (!device->wsi_signal_queue && !device->wsi_signal_failed) {
++      uint32_t family = 0;
++      while (family < pdev->num_queues && pdev->vk_queue_to_radv[family] != RADV_QUEUE_COMPUTE)
++         family++;
++      const VkDeviceQueueCreateInfo queue_create = {
++         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++         .queueFamilyIndex = family,
++         .queueCount = 1,
++      };
++      struct radv_queue *queue = family == pdev->num_queues ? NULL :
++         vk_zalloc(&device->vk.alloc, sizeof(*queue), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++      struct radeon_winsys_ctx *ctx = NULL;
++      if (queue && device->ws->ctx_create(device->ws, RADEON_CTX_PRIORITY_HIGH, &ctx) == VK_SUCCESS &&
++          radv_queue_init(device, queue, 0, &queue_create, NULL) == VK_SUCCESS) {
++         queue->hw_ctx = ctx;
++         queue->owns_hw_ctx = true;
++         device->wsi_signal_queue = queue;
++      } else {
++         fprintf(stderr, "radv/wsi: no queue of its own for the signals of presents\n");
++         if (ctx)
++            device->ws->ctx_destroy(ctx);
++         vk_free(&device->vk.alloc, queue);
++         device->wsi_signal_failed = true;
++      }
++   }
++   struct radv_queue *queue = device->wsi_signal_queue;
++   simple_mtx_unlock(&device->blit_queue_mtx);
++   return queue ? &queue->vk : NULL;
++}
 +#endif
  
  VkResult
@@ -21918,13 +22157,14 @@ index d862dad3..ae854bd8 100644
  
     for (uint32_t i = 0; i < ARRAY_SIZE(pdev->wsi_device.supports_protected); i++) {
        pdev->wsi_device.supports_protected[i] = radv_tmz_enabled(pdev);
-@@ -111,6 +125,13 @@ radv_init_wsi(struct radv_physical_device *pdev)
+@@ -111,6 +174,14 @@ radv_init_wsi(struct radv_physical_device *pdev)
  
     wsi_device_setup_syncobj_fd(&pdev->wsi_device, pdev->wsi_syncobj_fd);
  
 +#ifdef _WIN32
 +   if (pdev->drm_device_type == RADV_DRM_DEVICE_WDDM2)
 +      radv_wddm2_wsi_init(&pdev->wsi_device);
++      pdev->wsi_device.win32.get_signal_queue = radv_wsi_get_signal_queue;
 +   /* D3D12's tiling modes are known up to GFX11 (radv_wddm2_sw_mode()). */
 +   pdev->wsi_device.win32.plain_rows = pdev->info.gfx_level >= GFX12 || getenv("PV_WSI_ROWS");
 +#endif
@@ -28885,10 +29125,10 @@ index 00000000..37946c76
 +#endif /* RADV_WINSYS_BO_H */
 diff --git a/src/amd/vulkan/winsys/common/radv_winsys_cs.c b/src/amd/vulkan/winsys/common/radv_winsys_cs.c
 new file mode 100644
-index 00000000..b1e6f1ac
+index 00000000..ab641105
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/common/radv_winsys_cs.c
-@@ -0,0 +1,812 @@
+@@ -0,0 +1,931 @@
 +/*
 + * Copyright © 2016 Red Hat.
 + * Copyright © 2016 Bas Nieuwenhuizen
@@ -28900,11 +29140,13 @@ index 00000000..b1e6f1ac
 +#include "radv_winsys_bo.h"
 +
 +#include <assert.h>
++#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
 +
 +#include "util/hash_table.h"
 +#include "util/macros.h"
++#include "util/simple_mtx.h"
 +#include "util/u_math.h"
 +
 +#include "ac_cmdbuf_cp.h"
@@ -28932,6 +29174,107 @@ index 00000000..b1e6f1ac
 +   free(cs->ib_buffers);
 +}
 +
++/* Command buffers let go by a list that was reset, for the next one that grows. Sizes are powers of two. */
++#define RADV_WINSYS_CS_CACHE_MIN_SHIFT 16
++#define RADV_WINSYS_CS_CACHE_BUCKETS   7
++#define RADV_WINSYS_CS_CACHE_SLOTS     128
++#define RADV_WINSYS_CS_CACHE_BYTES     (64ull << 20)
++
++static struct {
++   simple_mtx_t lock;
++   uint64_t bytes, hits, misses, drops;
++   unsigned count[RADV_WINSYS_CS_CACHE_BUCKETS];
++   struct {
++      struct radeon_winsys *ws;
++      struct radeon_winsys_bo *bo;
++   } kept[RADV_WINSYS_CS_CACHE_BUCKETS][RADV_WINSYS_CS_CACHE_SLOTS];
++} cs_cache = {.lock = SIMPLE_MTX_INITIALIZER};
++
++static int
++radv_winsys_cs_cache_bucket(uint64_t size)
++{
++   if (!util_is_power_of_two_nonzero64(size))
++      return -1;
++   const int bucket = (int)util_logbase2_64(size) - RADV_WINSYS_CS_CACHE_MIN_SHIFT;
++   return bucket < RADV_WINSYS_CS_CACHE_BUCKETS ? bucket : -1;
++}
++
++static struct radeon_winsys_bo *
++radv_winsys_cs_cache_take(struct radeon_winsys *ws, uint64_t size, enum radeon_bo_domain domain)
++{
++   const int bucket = radv_winsys_cs_cache_bucket(size);
++   if (bucket < 0)
++      return NULL;
++
++   struct radeon_winsys_bo *bo = NULL;
++   simple_mtx_lock(&cs_cache.lock);
++   for (unsigned i = cs_cache.count[bucket]; i--;) {
++      if (cs_cache.kept[bucket][i].ws != ws || cs_cache.kept[bucket][i].bo->initial_domain != domain)
++         continue;
++      bo = cs_cache.kept[bucket][i].bo;
++      cs_cache.kept[bucket][i] = cs_cache.kept[bucket][--cs_cache.count[bucket]];
++      cs_cache.bytes -= size;
++      break;
++   }
++   if (bo)
++      cs_cache.hits++;
++   else
++      cs_cache.misses++;
++   simple_mtx_unlock(&cs_cache.lock);
++   return bo;
++}
++
++/* Only for a list that was reset: what it was recorded in is no longer read by the card. */
++static void
++radv_winsys_cs_cache_put(struct radeon_winsys *ws, struct radeon_winsys_bo *bo)
++{
++   const int bucket = radv_winsys_cs_cache_bucket(bo->size);
++   bool kept = false;
++   simple_mtx_lock(&cs_cache.lock);
++   if (bucket >= 0 && cs_cache.count[bucket] < RADV_WINSYS_CS_CACHE_SLOTS &&
++       cs_cache.bytes + bo->size <= RADV_WINSYS_CS_CACHE_BYTES) {
++      const unsigned at = cs_cache.count[bucket]++;
++      cs_cache.kept[bucket][at].ws = ws;
++      cs_cache.kept[bucket][at].bo = bo;
++      cs_cache.bytes += bo->size;
++      kept = true;
++   } else {
++      cs_cache.drops++;
++   }
++   simple_mtx_unlock(&cs_cache.lock);
++   if (!kept)
++      ws->buffer_destroy(ws, bo);
++}
++
++void
++radv_winsys_cs_cache_finish(struct radeon_winsys *ws)
++{
++   for (unsigned b = 0; b < RADV_WINSYS_CS_CACHE_BUCKETS; b++) {
++      for (unsigned i = 0; i < cs_cache.count[b];) {
++         if (cs_cache.kept[b][i].ws != ws) {
++            i++;
++            continue;
++         }
++         struct radeon_winsys_bo *bo = cs_cache.kept[b][i].bo;
++         simple_mtx_lock(&cs_cache.lock);
++         cs_cache.kept[b][i] = cs_cache.kept[b][--cs_cache.count[b]];
++         cs_cache.bytes -= bo->size;
++         simple_mtx_unlock(&cs_cache.lock);
++         ws->buffer_destroy(ws, bo);
++      }
++   }
++}
++
++void
++radv_winsys_cs_cache_tell(char *line, size_t room)
++{
++   simple_mtx_lock(&cs_cache.lock);
++   snprintf(line, room, "%llu taken again, %llu made, %llu given back, %llu MB waiting", (unsigned long long)cs_cache.hits,
++            (unsigned long long)cs_cache.misses, (unsigned long long)cs_cache.drops,
++            (unsigned long long)(cs_cache.bytes >> 20));
++   simple_mtx_unlock(&cs_cache.lock);
++}
++
 +static VkResult
 +radv_winsys_cs_bo_create(struct radv_winsys_cs *cs, uint32_t ib_size)
 +{
@@ -28948,6 +29291,12 @@ index 00000000..b1e6f1ac
 +   /* Bypass GL2 because command buffers are read only once and it's better for latency. */
 +   const enum radeon_bo_flag flags = RADEON_FLAG_CPU_ACCESS | RADEON_FLAG_NO_INTERPROCESS_SHARING |
 +                                     RADEON_FLAG_READ_ONLY | RADEON_FLAG_GL2_BYPASS | gtt_wc_flag;
++
++   struct radeon_winsys_bo *kept = radv_winsys_cs_cache_take(cs->ws, ib_size, domain);
++   if (kept) {
++      cs->ib_buffer = kept;
++      return VK_SUCCESS;
++   }
 +
 +   return cs->ws->buffer_create(cs->ws, ib_size, info->ip[cs->hw_ip].ib_alignment, domain, flags, RADV_BO_PRIORITY_CS,
 +                                0, &cs->ib_buffer);
@@ -28990,7 +29339,8 @@ index 00000000..b1e6f1ac
 +{
 +   const uint32_t ib_alignment = info->ip[ip_type].ib_alignment;
 +   assert(util_is_power_of_two_nonzero(ib_alignment));
-+   return align(20 * 1024 * 4, ib_alignment);
++   /* 64 KiB and not RADV's 80: on Windows card memory comes in such pieces, and a title has 1500 of these. */
++   return align(16 * 1024 * 4, ib_alignment);
 +}
 +
 +VkResult
@@ -29160,13 +29510,22 @@ index 00000000..b1e6f1ac
 +
 +   /* When the CS is finalized and IBs are not allowed, use last IB. */
 +   assert(cs->ib_buffer || cs->num_ib_buffers);
-+   if (!cs->ib_buffer)
-+      radv_winsys_restore_last_ib(cs);
++   if (cs->num_ib_buffers) {
++      /* The small first buffer stays, the others go to the next list that grows: any list may be recorded into any
++       * command buffer, and each would come to keep the largest one it ever needed (500 MB of card memory). As
++       * PengVIn's amdgpu winsys does. */
++      if (cs->ib_buffer)
++         radv_winsys_cs_cache_put(cs->ws, cs->ib_buffer);
++      for (unsigned i = 1; i < cs->num_ib_buffers; ++i)
++         radv_winsys_cs_cache_put(cs->ws, cs->ib_buffers[i].bo);
++
++      cs->ib_buffer = cs->ib_buffers[0].bo;
++      cs->ib_mapped = radv_buffer_map(cs->ws, cs->ib_buffer);
++   }
++   cs->base.buf = (uint32_t *)cs->ib_mapped;
++   cs->base.max_dw = cs->ib_buffer->size / 4 - 4;
 +
 +   cs->ws->cs_add_buffer(&cs->base, cs->ib_buffer);
-+
-+   for (unsigned i = 0; i < cs->num_ib_buffers; ++i)
-+      cs->ws->buffer_destroy(cs->ws, cs->ib_buffers[i].bo);
 +
 +   cs->num_ib_buffers = 0;
 +   cs->nested = false;
@@ -29210,7 +29569,7 @@ index 00000000..b1e6f1ac
 +   const uint64_t max_ib_bytes = ROUND_DOWN_TO(~C_3F3_IB_SIZE * 4, ib_alignment);
 +   uint64_t ib_bytes = MAX2(min_size * 4 + 16, cs->base.max_dw * 4 * 2);
 +
-+   ib_bytes = MIN2(align64(ib_bytes, ib_alignment), max_ib_bytes);
++   ib_bytes = MIN2(util_next_power_of_two64(align64(ib_bytes, ib_alignment)), max_ib_bytes);
 +
 +   result = radv_winsys_cs_bo_create(cs, ib_bytes);
 +   if (result != VK_SUCCESS) {
@@ -29703,10 +30062,10 @@ index 00000000..b1e6f1ac
 +}
 diff --git a/src/amd/vulkan/winsys/common/radv_winsys_cs.h b/src/amd/vulkan/winsys/common/radv_winsys_cs.h
 new file mode 100644
-index 00000000..2947554e
+index 00000000..8aeedce9
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/common/radv_winsys_cs.h
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,144 @@
 +/*
 + * Copyright © 2016 Red Hat.
 + * Copyright © 2016 Bas Nieuwenhuizen
@@ -29814,6 +30173,10 @@ index 00000000..2947554e
 +void radv_winsys_cs_destroy(struct radv_winsys_cs *cs);
 +
 +void radv_winsys_cs_reset(struct radv_winsys_cs *cs);
++
++/* Frees the command buffers kept for the next list. */
++void radv_winsys_cs_cache_finish(struct radeon_winsys *ws);
++void radv_winsys_cs_cache_tell(char *line, size_t room);
 +
 +void radv_winsys_cs_pad(struct ac_cmdbuf *_cs, unsigned leave_dw_space);
 +
@@ -30297,10 +30660,10 @@ index 00000000..cabb399b
 +#endif
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
 new file mode 100644
-index 00000000..8e0d850f
+index 00000000..2ed150c5
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
-@@ -0,0 +1,2249 @@
+@@ -0,0 +1,2603 @@
 +/*
 + * Copyright © 2020 Valve Corporation
 + *
@@ -30336,6 +30699,7 @@ index 00000000..8e0d850f
 +#include "util/u_atomic.h"
 +#include "util/u_memory.h"
 +#include "radv_wddm2_cs.h"
++#include "radv_winsys_cs.h"
 +
 +#include <assert.h>
 +#include <string.h>
@@ -30645,6 +31009,9 @@ index 00000000..8e0d850f
 +   WDDM2_DISPATCH(FreeGpuVirtualAddress(&free_va));
 +}
 +
++/* Freed, and Windows still has them. */
++static int64_t pv_freeing_bytes, pv_freeing_count, pv_freeing_most, pv_free_calls;
++
 +static NTSTATUS
 +radv_wddm2_destroy_allocation(struct radv_wddm2_winsys *ws, D3DKMT_HANDLE handle)
 +{
@@ -30669,7 +31036,8 @@ index 00000000..8e0d850f
 +
 +/* Raises *paging_fence_value to the paging fence value to wait for. */
 +static NTSTATUS
-+radv_wddm2_make_allocation_resident(struct radv_wddm2_winsys *ws, D3DKMT_HANDLE handle, uint64_t *paging_fence_value)
++radv_wddm2_make_allocation_resident(struct radv_wddm2_winsys *ws, D3DKMT_HANDLE handle, int64_t patience_ms,
++                                    uint64_t *paging_fence_value)
 +{
 +   /* CantTrimFurther: over the budget is fine, the kernel moves what is least needed to system memory. Not
 +    * MustSucceed: a request the kernel then cannot serve puts the whole device into error. It cannot while much
@@ -30690,7 +31058,7 @@ index 00000000..8e0d850f
 +      NTSTATUS status = WDDM2_DISPATCH(MakeResident(&make_resident));
 +      pv_gap_leave();
 +      const int64_t waited_ms = (os_time_get_nano() - start) / 1000000;
-+      if (NT_SUCCESS(status) || waited_ms > 4000) {
++      if (NT_SUCCESS(status) || waited_ms > patience_ms) {
 +         if (tries)
 +            fprintf(stderr, "radv/wddm2: MakeResident: 0x%X after %u tries, %u ms, %u MB over\n", (unsigned)status, tries,
 +                    (unsigned)waited_ms, (unsigned)(make_resident.NumBytesToTrim >> 20));
@@ -30712,6 +31080,64 @@ index 00000000..8e0d850f
 +      .FenceValueArray = &value,
 +   };
 +   return WDDM2_DISPATCH(WaitForSynchronizationObjectFromCpu(&wait));
++}
++
++static int64_t pv_resting;
++
++/* How much a buffer is needed on the card, against the others when card memory runs short: 0 goes first. What it holds and
++ * its addresses stay in either place. */
++bool
++radv_wddm2_bo_priority(struct radeon_winsys_bo *_bo, unsigned level)
++{
++   struct radv_wddm2_bo *bo = radv_wddm2_bo(_bo);
++   static const UINT levels[] = {D3DDDI_ALLOCATIONPRIORITY_MINIMUM, D3DDDI_ALLOCATIONPRIORITY_LOW, D3DDDI_ALLOCATIONPRIORITY_NORMAL,
++                                 D3DDDI_ALLOCATIONPRIORITY_HIGH, D3DDDI_ALLOCATIONPRIORITY_MAXIMUM};
++   static NTSTATUS(APIENTRY * set)(const D3DKMT_SETALLOCATIONPRIORITY *);
++   if (!set) {
++      const HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
++      set = gdi ? (void *)GetProcAddress(gdi, "D3DKMTSetAllocationPriority") : NULL;
++      if (!set)
++         return false;
++   }
++   const D3DKMT_SETALLOCATIONPRIORITY ask = {
++      .hDevice = bo->ws->device_h,
++      .phAllocationList = &bo->base.handle,
++      .AllocationCount = 1,
++      .pPriorities = &levels[MIN2(level, ARRAY_SIZE(levels) - 1)],
++   };
++   const NTSTATUS status = set(&ask);
++   if (!NT_SUCCESS(status)) {
++      fprintf(stderr, "radv/wddm2: SetAllocationPriority: 0x%X\n", (unsigned)status);
++      return false;
++   }
++   for (unsigned i = 0; i < bo->num_rest; i++) {
++      D3DKMT_SETALLOCATIONPRIORITY part = ask;
++      part.phAllocationList = &bo->rest[i];
++      set(&part);
++   }
++   const uint64_t resting = level ? 0 : bo->base.size;
++   p_atomic_add(&pv_resting, (int64_t)(resting - p_atomic_xchg(&bo->resting, resting)));
++   return true;
++}
++
++/* How much of what nobody reads still lies on the card: it leaves by itself when that is full, so it does not count as used. */
++uint64_t
++radv_wddm2_resting_on_card(LUID luid)
++{
++   const uint64_t resting = p_atomic_read(&pv_resting);
++   if (!resting)
++      return 0;
++   D3DKMT_QUERYSTATISTICS ours = {
++      .Type = (D3DKMT_QUERYSTATISTICS_TYPE)9, /* D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT_GROUP */
++      .AdapterLuid = luid,
++      .hProcess = GetCurrentProcess(),
++   };
++   if (!NT_SUCCESS(WDDM2_DISPATCH(QueryStatistics(&ours))))
++      return 0;
++   /* Budget, wished, used, and what is out now by priority, the lowest first. */
++   uint64_t told[4];
++   memcpy(told, &ours.QueryResult, sizeof(told));
++   return resting - MIN2(resting, told[3]);
 +}
 +
 +/* Reserves a VA range, at base_va unless it's 0, and maps it with zero (NULL PRT) pages if
@@ -30982,7 +31408,7 @@ index 00000000..8e0d850f
 +            ws->zeros.under_title += at + step - from;
 +      }
 +      uint64_t above = 0;
-+      for (uint64_t at = RADV_WDDM2_TITLE_END; at < RADV_WDDM2_TITLE_END + (32ull << 30); at += 1ull << 30)
++      for (uint64_t at = RADV_WDDM2_TITLE_END; at < RADV_WDDM2_TITLE_END + RADV_WDDM2_OVER_TITLE; at += 1ull << 30)
 +         above += radv_wddm2_zero_range(ws, at, 1ull << 30, true, &fence);
 +      if (fence)
 +         radv_wddm2_wait_paging_fence(ws, fence);
@@ -31096,43 +31522,62 @@ index 00000000..8e0d850f
 +   return result;
 +}
 +
-+/* Zeros for scalar loads from the addresses under the title's buffer, which begins at 2 GiB because Windows holds parts
-+ * of what is below. The title reads there, at an offset from a buffer that is not there; the amdgpu winsys maps its
-+ * alias from address 0 on, and without it here the card is lost (read fault at the alias of 0x4e3b000).
++/* Zeros for scalar loads from `size` bytes of addresses at `from` that no buffer of the title's has: their alias shows
++ * the zeroed BO. Returns the alias, or 0 if somebody holds it.
 + */
-+static void
-+radv_wddm2_map_under_title(struct radv_wddm2_winsys *ws, uint64_t va, uint64_t *paging_fence_value)
++static uint64_t
++radv_wddm2_map_beside_title(struct radv_wddm2_winsys *ws, uint64_t from, uint64_t size, uint64_t *paging_fence_value)
 +{
-+   const uint64_t bit = 1ull << RADV_WDDM2_PRT_WA_CONTROL_BIT;
++   const uint64_t at = from | 1ull << RADV_WDDM2_PRT_WA_CONTROL_BIT;
 +   const struct radv_wddm2_bo *zero_bo = radv_wddm2_bo(ws->null_prt_bug.bo);
 +
-+   simple_mtx_lock(&ws->null_prt_bug.lock);
-+   if (!ws->null_prt_bug.under_title && radv_wddm2_reserve_va_range(ws, va, 0, bit, false, paging_fence_value)) {
-+      ws->null_prt_bug.under_title = va;
-+      for (uint64_t offset = 0; offset < va; offset += zero_bo->base.size) {
-+         D3DDDI_MAPGPUVIRTUALADDRESS map = {
-+            .hPagingQueue = ws->paging_queue_h,
-+            .BaseAddress = bit + offset,
-+            .hAllocation = zero_bo->base.handle,
-+            .SizeInPages = MIN2(va - offset, zero_bo->base.size) / 4096,
-+         };
-+         NTSTATUS status = WDDM2_DISPATCH(MapGpuVirtualAddress(&map));
-+         if (!NT_SUCCESS(status)) {
-+            fprintf(stderr, "radv/wddm2: no zeros under the title's addresses at 0x%" PRIx64 ": 0x%X\n", offset, (unsigned)status);
-+            break;
-+         }
-+         *paging_fence_value = MAX2(*paging_fence_value, map.PagingFenceValue);
-+      }
++   if (!radv_wddm2_reserve_va_range(ws, size, 0, at, false, paging_fence_value)) {
++      fprintf(stderr, "radv/wddm2: no room for zeros beside the title's addresses at 0x%" PRIx64 "\n", from);
++      return 0;
 +   }
++   for (uint64_t offset = 0; offset < size; offset += zero_bo->base.size) {
++      D3DDDI_MAPGPUVIRTUALADDRESS map = {
++         .hPagingQueue = ws->paging_queue_h,
++         .BaseAddress = at + offset,
++         .hAllocation = zero_bo->base.handle,
++         .SizeInPages = MIN2(size - offset, zero_bo->base.size) / 4096,
++      };
++      NTSTATUS status = WDDM2_DISPATCH(MapGpuVirtualAddress(&map));
++      if (!NT_SUCCESS(status)) {
++         fprintf(stderr, "radv/wddm2: no zeros beside the title's addresses at 0x%" PRIx64 ": 0x%X\n", from + offset, (unsigned)status);
++         break;
++      }
++      *paging_fence_value = MAX2(*paging_fence_value, map.PagingFenceValue);
++   }
++   return at;
++}
++
++/* Under the title's buffer, which begins at 2 GiB because Windows holds parts of what is below: the title reads there, at
++ * an offset from a buffer that is not there; the amdgpu winsys maps its alias from address 0 on, and without it here the
++ * card is lost (read fault at the alias of 0x4e3b000). And above it, as far as vector loads find zeros
++ * (radv_wddm2_zeros_under_title): a player's card was lost twice at the alias of 0x2080e04000, 2 GiB past the end, where
++ * amdgpu goes on after the fault.
++ */
++static void
++radv_wddm2_map_around_title(struct radv_wddm2_winsys *ws, uint64_t *paging_fence_value)
++{
++   simple_mtx_lock(&ws->null_prt_bug.lock);
++   if (!ws->null_prt_bug.under_title)
++      ws->null_prt_bug.under_title = radv_wddm2_map_beside_title(ws, 0, RADV_WDDM2_TITLE_START, paging_fence_value);
++   if (!ws->null_prt_bug.over_title)
++      ws->null_prt_bug.over_title =
++         radv_wddm2_map_beside_title(ws, RADV_WDDM2_TITLE_END, RADV_WDDM2_OVER_TITLE, paging_fence_value);
 +   simple_mtx_unlock(&ws->null_prt_bug.lock);
 +}
 +
 +void
-+radv_wddm2_unmap_under_title(struct radv_wddm2_winsys *ws)
++radv_wddm2_unmap_around_title(struct radv_wddm2_winsys *ws)
 +{
 +   if (ws->null_prt_bug.under_title)
-+      radv_wddm2_free_va_range(ws, 1ull << RADV_WDDM2_PRT_WA_CONTROL_BIT, ws->null_prt_bug.under_title);
-+   ws->null_prt_bug.under_title = 0;
++      radv_wddm2_free_va_range(ws, ws->null_prt_bug.under_title, RADV_WDDM2_TITLE_START);
++   if (ws->null_prt_bug.over_title)
++      radv_wddm2_free_va_range(ws, ws->null_prt_bug.over_title, RADV_WDDM2_OVER_TITLE);
++   ws->null_prt_bug.under_title = ws->null_prt_bug.over_title = 0;
 +}
 +
 +static uint64_t
@@ -31265,7 +31710,7 @@ index 00000000..8e0d850f
 +      }
 +
 +      if (title && address == RADV_WDDM2_TITLE_START && !os_get_option("PV_NO_UNDER"))
-+         radv_wddm2_map_under_title(ws, address, &paging_fence_value);
++         radv_wddm2_map_around_title(ws, &paging_fence_value);
 +
 +      bo->base.va = title ? radv_wddm2_reserve_title(ws, bo, address, size, flags, &paging_fence_value)
 +                          : radv_wddm2_reserve_va_range(ws, size, flags, low_va | bit, true, &paging_fence_value);
@@ -31312,6 +31757,30 @@ index 00000000..8e0d850f
 +/* Adds the BO to (or removes it from) the memory RADV allocated on the adapter, as amdgpu does:
 + * VRAM that can't be mapped counts as VRAM, other VRAM (imported BOs included) as visible VRAM.
 + */
++/* PV_SUBSTATS: card memory by the priority it was asked with (above 28 it is the driver's own), every 20 s. */
++static int64_t pv_card_by_kind[32], pv_card_count[32];
++
++static void
++pv_tell_card_by_kind(void)
++{
++   static int64_t last;
++   const int64_t now = os_time_get_nano(), before = p_atomic_read(&last);
++   if (now - before < 20000000000ll || !os_get_option("PV_SUBSTATS") || p_atomic_cmpxchg(&last, before, now) != before)
++      return;
++   char line[1024];
++   int at = 0;
++   for (unsigned i = 0; i < 32; i++)
++      if (p_atomic_read(&pv_card_count[i]))
++         at += snprintf(line + at, sizeof(line) - at, " %u:%lldMB/%lld", i, (long long)(p_atomic_read(&pv_card_by_kind[i]) >> 20),
++                        (long long)p_atomic_read(&pv_card_count[i]));
++   fprintf(stderr, "radv/wddm2: card memory by priority:%s\n", line);
++   char kept[160];
++   radv_winsys_cs_cache_tell(kept, sizeof(kept));
++   fprintf(stderr, "radv/wddm2: freed and still with Windows: %lld MB in %lld, at most %lld MB, %lld calls; command buffers: %s\n",
++           (long long)(p_atomic_read(&pv_freeing_bytes) >> 20), (long long)p_atomic_read(&pv_freeing_count),
++           (long long)(p_atomic_read(&pv_freeing_most) >> 20), (long long)p_atomic_read(&pv_free_calls), kept);
++}
++
 +static void
 +radv_wddm2_bo_track(struct radv_wddm2_bo *bo, bool add)
 +{
@@ -31321,6 +31790,11 @@ index 00000000..8e0d850f
 +
 +   if (bo->base.initial_domain & RADEON_DOMAIN_VRAM)
 +      p_atomic_add(bo->base.vram_no_cpu_access ? &tracker->allocated_vram : &tracker->allocated_vram_vis, delta);
++   if (bo->base.initial_domain & RADEON_DOMAIN_VRAM) {
++      p_atomic_add(&pv_card_by_kind[bo->asked_priority & 31], delta);
++      p_atomic_add(&pv_card_count[bo->asked_priority & 31], add ? 1 : -1);
++      pv_tell_card_by_kind();
++   }
 +   if (bo->base.initial_domain & RADEON_DOMAIN_GTT)
 +      p_atomic_add(&tracker->allocated_gtt, delta);
 +
@@ -31379,6 +31853,9 @@ index 00000000..8e0d850f
 +   return status;
 +}
 +
++/* The next buffer of this thread is made in one piece. */
++static thread_local bool pv_in_one_piece;
++
 +static VkResult
 +radv_wddm2_bo_create_internal(struct radeon_winsys *_ws, uint64_t size, unsigned alignment,
 +                              enum radeon_bo_domain initial_domain, enum radeon_bo_flag flags, unsigned priority,
@@ -31433,6 +31910,11 @@ index 00000000..8e0d850f
 +   bo->base.vram_no_cpu_access = (initial_domain & RADEON_DOMAIN_VRAM) && (flags & RADEON_FLAG_NO_CPU_ACCESS);
 +   bo->ws = ws;
 +   bo->flags = flags;
++   /* For the count: 26 scratch and rings, 27 command lists, 31 shaders. */
++   bo->asked_priority = priority != RADV_BO_PRIORITY_CS          ? priority
++                        : flags & RADEON_FLAG_GL2_BYPASS        ? 27
++                        : flags & RADEON_FLAG_32BIT             ? 31
++                                                                : 26;
 +
 +   radv_wddm2_wait_replayable_destroys(ws, flags, address);
 +
@@ -31465,9 +31947,31 @@ index 00000000..8e0d850f
 +   if ((initial_domain & RADEON_DOMAIN_VRAM) && size >= 0x200000 && !small_pages)
 +      phys_alignment = MAX2(phys_alignment, 0x200000);
 +
++   /* Windows gives an allocation its card memory in one piece. On a card that is nearly full there is room but no hole of
++    * 64 MB (a picture of 4K in half floats), and Windows then clears the card while every program stands still: 1.6 to
++    * 3 s each time (measured, 30 Dec). So large buffers are made of parts, which only the card's addresses join.
++    * PV_PARTS=0: in one piece, to measure. */
++   static int in_parts = -1;
++   if (in_parts < 0) {
++      const char *asked = getenv("PV_PARTS");
++      in_parts = !asked || atoi(asked);
++   }
++   if (in_parts && !pv_in_one_piece && phys_size > RADV_WDDM2_PART && (initial_domain & RADEON_DOMAIN_VRAM) &&
++       (flags & RADEON_FLAG_NO_CPU_ACCESS) && !shareable && !override && !cpu_ptr && !address &&
++       !(flags & (RADEON_FLAG_32BIT | RADEON_FLAG_REPLAYABLE))) {
++      bo->zeros_va = radv_wddm2_zeros_alloc(ws, phys_size, phys_alignment);
++      if (bo->zeros_va) {
++         bo->num_rest = DIV_ROUND_UP(phys_size, RADV_WDDM2_PART) - 1;
++         bo->rest = CALLOC(bo->num_rest, sizeof(*bo->rest));
++         if (!bo->rest)
++            bo->num_rest = 0;
++      }
++   }
++   const uint64_t first_size = bo->num_rest ? RADV_WDDM2_PART : phys_size;
++
 +   uint8_t alloc_pdata[ALLOC_PDATA_MAX_SIZE] = {0};
 +   /* Importers map shared resources at an address of their own, so their description has none. */
-+   const uint32_t pdata_size = radv_wddm2_fill_alloc_pdata(phys_size, phys_alignment, initial_domain, flags,
++   const uint32_t pdata_size = radv_wddm2_fill_alloc_pdata(first_size, phys_alignment, initial_domain, flags,
 +                                                           shareable ? 0 : address, cpu_ptr, alloc_pdata);
 +   if (override) {
 +      /* The header checksum only covers the header, so the entry can be patched. */
@@ -31539,6 +32043,10 @@ index 00000000..8e0d850f
 +   const uint64_t t0 = os_time_get_nano();
 +   pv_gap_enter();
 +   status = WDDM2_DISPATCH(CreateAllocation2(&create));
++   if (!NT_SUCCESS(status) && bo->num_rest) {
++      result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      goto fail_free_bo;
++   }
 +   if (!NT_SUCCESS(status) && !shareable && !override) {
 +      /* An older Windows may refuse what a newer one takes: once more in the plainest form, as the driver's own. */
 +      fprintf(stderr, "radv/wddm2: CreateAllocation2: 0x%X for %" PRIu64 " KiB, domain %u, flags 0x%x; again as a plain one\n",
@@ -31570,6 +32078,34 @@ index 00000000..8e0d850f
 +   if (shareable)
 +      bo->resource_h = create.hResource;
 +
++   for (unsigned i = 0; i < bo->num_rest; i++) {
++      const uint64_t part = MIN2(phys_size - (i + 1) * RADV_WDDM2_PART, RADV_WDDM2_PART);
++      uint8_t part_pdata[ALLOC_PDATA_MAX_SIZE] = {0};
++      D3DDDI_ALLOCATIONINFO2 part_info = {
++         .pPrivateDriverData = part_pdata,
++         .PrivateDriverDataSize = radv_wddm2_fill_alloc_pdata(part, phys_alignment, initial_domain, flags, 0, NULL, part_pdata),
++         .VidPnSourceId = 0xffffffff,
++         .Priority = alloc_info.Priority,
++      };
++      struct create_alloc_pdata part_create = {.adapter_id = 0, .flags = 0x80, .pdata_size = part_info.PrivateDriverDataSize};
++      part_create.checksum = radv_wddm2_pdata_checksum(&part_create, sizeof(part_create));
++      D3DKMT_CREATEALLOCATION make = {
++         .hDevice = ws->device_h,
++         .pPrivateDriverData = &part_create,
++         .PrivateDriverDataSize = sizeof(part_create),
++         .NumAllocations = 1,
++         .pAllocationInfo2 = &part_info,
++      };
++      make.Flags.CreateResource = create.Flags.CreateResource;
++      make.Flags.NonSecure = create.Flags.NonSecure;
++      status = WDDM2_DISPATCH(CreateAllocation2(&make));
++      if (!NT_SUCCESS(status)) {
++         result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         goto fail_destroy_alloc;
++      }
++      bo->rest[i] = part_info.hAllocation;
++   }
++
 +   /* 32-bit addressing wins over the replay heap: replayable shaders must stay reachable through
 +    * 32-bit pointers, and their replay address comes in as BaseAddress anyway.
 +    */
@@ -31585,7 +32121,7 @@ index 00000000..8e0d850f
 +      max = RADV_WDDM2_REPLAY_HEAP_START;
 +   }
 +
-+   if (!address && min == RADV_WDDM2_HEAP_START)
++   if (!address && min == RADV_WDDM2_HEAP_START && !bo->zeros_va)
 +      bo->zeros_va = radv_wddm2_zeros_alloc(ws, phys_size, phys_alignment);
 +   if (!address && min == RADV_WDDM2_HEAP_START && !bo->zeros_va && ws->base.known_addresses)
 +      fprintf(stderr, "radv/wddm2: a buffer of %" PRIu64 " MiB outside the known addresses: rays do not see a tree in it\n",
@@ -31598,13 +32134,31 @@ index 00000000..8e0d850f
 +      .MinimumAddress = min,
 +      .MaximumAddress = max,
 +      .hAllocation = bo->base.handle,
-+      .SizeInPages = phys_size / 4096,
++      .SizeInPages = first_size / 4096,
 +      .Protection =
 +         {
 +            .Write = !(flags & RADEON_FLAG_READ_ONLY),
 +         },
 +   };
 +   status = WDDM2_DISPATCH(MapGpuVirtualAddress(&map));
++   uint64_t parts_fence = 0;
++   for (unsigned i = 0; i < bo->num_rest && NT_SUCCESS(status); i++) {
++      D3DDDI_MAPGPUVIRTUALADDRESS part = {
++         .hPagingQueue = ws->paging_queue_h,
++         .BaseAddress = bo->zeros_va + (i + 1) * RADV_WDDM2_PART,
++         .MinimumAddress = min,
++         .MaximumAddress = max,
++         .hAllocation = bo->rest[i],
++         .SizeInPages = MIN2(phys_size - (i + 1) * RADV_WDDM2_PART, RADV_WDDM2_PART) / 4096,
++         .Protection = map.Protection,
++      };
++      status = WDDM2_DISPATCH(MapGpuVirtualAddress(&part));
++      parts_fence = MAX2(parts_fence, part.PagingFenceValue);
++   }
++   if (!NT_SUCCESS(status) && bo->num_rest) {
++      result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      goto fail_destroy_alloc;
++   }
 +   if (!NT_SUCCESS(status) && bo->zeros_va) {
 +      fprintf(stderr, "radv/wddm2: MapGpuVirtualAddress at 0x%" PRIx64 ": 0x%X; again where Windows likes\n", bo->zeros_va,
 +              (unsigned)status);
@@ -31623,8 +32177,13 @@ index 00000000..8e0d850f
 +   const uint64_t t2 = os_time_get_nano();
 +
 +   /* Allocations stay resident until they are destroyed. */
-+   uint64_t paging_fence_value = map.PagingFenceValue;
-+   status = radv_wddm2_make_allocation_resident(ws, bo->base.handle, &paging_fence_value);
++   uint64_t paging_fence_value = MAX2(map.PagingFenceValue, parts_fence);
++   status = radv_wddm2_make_allocation_resident(ws, bo->base.handle, shareable ? 4000 : 1500, &paging_fence_value);
++   for (unsigned i = 0; i < bo->num_rest && NT_SUCCESS(status); i++) {
++      uint64_t fence = 0;
++      status = radv_wddm2_make_allocation_resident(ws, bo->rest[i], 1500, &fence);
++      paging_fence_value = MAX2(paging_fence_value, fence);
++   }
 +   if (!NT_SUCCESS(status)) {
 +      fprintf(stderr, "radv/wddm2: MakeResident failed: 0x%X\n", (unsigned)status);
 +      result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -31676,7 +32235,9 @@ index 00000000..8e0d850f
 +              (t4 - t0) / 1000000, phys_size / 1024, initial_domain, flags, address, cpu_ptr != NULL, (t1 - t0) / 1000000,
 +              (t2 - t1) / 1000000, (t3 - t2) / 1000000, (t4 - t3) / 1000000);
 +   if ((initial_domain & RADEON_DOMAIN_VRAM) && !cpu_ptr && !shareable)
-+      pv_home_add(ws, bo->base.handle, phys_size);
++      pv_home_add(ws, bo->base.handle, first_size);
++   for (unsigned i = 0; i < bo->num_rest; i++)
++      pv_home_add(ws, bo->rest[i], MIN2(phys_size - (i + 1) * RADV_WDDM2_PART, RADV_WDDM2_PART));
 +   radv_wddm2_bo_track(bo, true);
 +   if (ws->debug_all_bos)
 +      radv_winsys_bo_list_add(&ws->global_bo_list, &bo->base);
@@ -31687,13 +32248,27 @@ index 00000000..8e0d850f
 +   return VK_SUCCESS;
 +
 +fail_destroy_alloc:
++   for (unsigned i = 0; i < bo->num_rest; i++)
++      if (bo->rest[i])
++         radv_wddm2_destroy_allocation(ws, bo->rest[i]);
 +   status = bo->resource_h ? radv_wddm2_destroy_resource(ws, bo->resource_h)
 +                           : radv_wddm2_destroy_allocation(ws, bo->base.handle);
 +   assert(NT_SUCCESS(status));
-+   if (bo->zeros_va)
-+      radv_wddm2_zeros_free(ws, bo->zeros_va, bo->base.size);
 +fail_free_bo:
++   if (bo->zeros_va)
++      radv_wddm2_zeros_free(ws, bo->zeros_va, phys_size);
++   const bool in_one = bo->num_rest != 0;
++   FREE(bo->rest);
 +   FREE(bo);
++   if (in_one) {
++      static int told;
++      if (p_atomic_inc_return(&told) <= 8)
++         fprintf(stderr, "radv/wddm2: a buffer of %" PRIu64 " KiB is not taken in parts (0x%X); once more in one piece\n",
++                 size / 1024, (unsigned)status);
++      pv_in_one_piece = true;
++      result = radv_wddm2_bo_create_internal(_ws, size, alignment, initial_domain, flags, priority, address, cpu_ptr, override, out_bo);
++      pv_in_one_piece = false;
++   }
 +   return result;
 +}
 +
@@ -31837,13 +32412,14 @@ index 00000000..8e0d850f
 +   static int64_t room = -1, most, usual;
 +   if (room < 0) {
 +      const char *asked = getenv("PV_CARD_ROOM");
-+      room = (int64_t)(asked ? MAX2(atoi(asked), 0) : 448) << 20;
++      room = (int64_t)(asked ? MAX2(atoi(asked), 0) : 0) << 20;
 +      asked = getenv("PV_CARD_BESIDE");
 +      most = asked ? (int64_t)MAX2(atoi(asked), 0) << 20 : -1;
 +      MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
 +      usual = GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys >= (23ull << 30) ? (int64_t)2560 << 20 : 0;
 +   }
-+   if (!room)
++   /* What is drawn to, ray tracing structures and shaders never go beside: 0.9 GB of them there made 12 frames a second of 22. */
++   if (!room || priority >= RADV_BO_PRIORITY_APPLICATION_MAX / 2)
 +      return false;
 +
 +   D3DKMT_QUERYVIDEOMEMORYINFO card = {
@@ -31851,7 +32427,7 @@ index 00000000..8e0d850f
 +      .MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL,
 +   };
 +   if (!NT_SUCCESS(WDDM2_DISPATCH(QueryVideoMemoryInfo(&card))) || !card.Budget ||
-+       card.CurrentUsage + size + (priority < RADV_BO_PRIORITY_APPLICATION_MAX / 2 ? room : room / 2) <= card.Budget ||
++       card.CurrentUsage - MIN2(card.CurrentUsage, radv_wddm2_resting_on_card(ws->adapter_luid)) + size + (priority < RADV_BO_PRIORITY_APPLICATION_MAX / 2 ? room : room / 2) <= card.Budget ||
 +       p_atomic_read(&pv_beside_card) + (int64_t)size > (most >= 0 ? most : usual ? usual : card.Budget < (10ull << 30) ? (int64_t)2 << 30 : (int64_t)(card.Budget / 14)))
 +      return false;
 +
@@ -31862,6 +32438,27 @@ index 00000000..8e0d850f
 +   };
 +   return NT_SUCCESS(WDDM2_DISPATCH(QueryVideoMemoryInfo(&shared))) &&
 +          shared.CurrentUsage + size + (1ull << 30) <= shared.Budget;
++}
++
++/* Whether a chip in the processor has no room left for so much in the memory set apart for it. The rest of the PC's memory
++ * is as fast for it, and amdgpu takes that for what does not fit; Windows instead moves what is set apart in and out for
++ * each frame, which with 418 MB of it (an ROG Ally on "Auto") cannot work.
++ */
++static bool
++radv_wddm2_chip_is_full(struct radv_wddm2_winsys *ws, uint64_t size, enum radeon_bo_flag flags)
++{
++   if (ws->gpu_info.has_dedicated_vram)
++      return false;
++
++   const uint64_t apart = (uint64_t)ws->gpu_info.vram_size_kb * 1024;
++   const uint64_t reached = MIN2(apart, (uint64_t)ws->gpu_info.vram_vis_size_kb * 1024);
++   const uint64_t shown = p_atomic_read(&ws->alloc_tracker->allocated_vram_vis);
++   const uint64_t all = shown + p_atomic_read(&ws->alloc_tracker->allocated_vram);
++
++   /* An eighth stays for what Windows and the other programs show. */
++   if (all + size > apart - apart / 8)
++      return true;
++   return !(flags & RADEON_FLAG_NO_CPU_ACCESS) && shown + size > reached - reached / 8;
 +}
 +
 +uint64_t pv_bo_made[3], pv_bo_us[3];
@@ -31878,7 +32475,12 @@ index 00000000..8e0d850f
 +   const bool beside = initial_domain == RADEON_DOMAIN_VRAM && (flags & RADEON_FLAG_NO_INTERPROCESS_SHARING) &&
 +                       radv_wddm2_card_is_full(radv_wddm2_winsys(_ws), size, priority);
 +   VkResult result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-+   if (beside) {
++   if (initial_domain == RADEON_DOMAIN_VRAM && (flags & RADEON_FLAG_NO_INTERPROCESS_SHARING) &&
++       priority != RADV_BO_PRIORITY_VIRTUAL && radv_wddm2_chip_is_full(radv_wddm2_winsys(_ws), size, flags))
++      result = radv_wddm2_bo_create_any(_ws, size, alignment, RADEON_DOMAIN_GTT,
++                                        (flags & ~(RADEON_FLAG_NO_CPU_ACCESS | RADEON_FLAG_GFX12_ALLOW_DCC)) | RADEON_FLAG_GTT_WC, priority, address, NULL,
++                                        out_bo);
++   if (result != VK_SUCCESS && beside) {
 +      /* Not closed to the processor: only then is it cleared as system memory has to be. */
 +      result = radv_wddm2_bo_create_any(_ws, size, alignment, RADEON_DOMAIN_GTT,
 +                                        (flags & ~(RADEON_FLAG_NO_CPU_ACCESS | RADEON_FLAG_GFX12_ALLOW_DCC)) | RADEON_FLAG_GTT_WC, priority, address, NULL,
@@ -31893,6 +32495,20 @@ index 00000000..8e0d850f
 +   }
 +   if (result != VK_SUCCESS)
 +      result = radv_wddm2_bo_create_any(_ws, size, alignment, initial_domain, flags, priority, address, NULL, out_bo);
++   /* Nothing on the card can leave for it: slower in system memory is better than none, which ends the title. */
++   if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && !beside && initial_domain == RADEON_DOMAIN_VRAM &&
++       priority != RADV_BO_PRIORITY_VIRTUAL && /* the tries at start ask whether the card takes it */
++       (flags & RADEON_FLAG_NO_INTERPROCESS_SHARING)) {
++      result = radv_wddm2_bo_create_any(_ws, size, alignment, RADEON_DOMAIN_GTT,
++                                        (flags & ~(RADEON_FLAG_NO_CPU_ACCESS | RADEON_FLAG_GFX12_ALLOW_DCC)) | RADEON_FLAG_GTT_WC, priority, address, NULL,
++                                        out_bo);
++      if (result == VK_SUCCESS) {
++         radv_wddm2_bo(*out_bo)->beside_card = true;
++         p_atomic_add(&pv_beside_card, (*out_bo)->size);
++      }
++      fprintf(stderr, "radv/wddm2: the card is full: %" PRIu64 " KiB priority %u in system memory: %s\n", size >> 10, priority,
++              result == VK_SUCCESS ? "taken" : "refused too");
++   }
 +   const unsigned kind = (flags & RADEON_FLAG_GL2_BYPASS) ? 0 : priority == RADV_BO_PRIORITY_UPLOAD_BUFFER ? 1 : 2;
 +   p_atomic_inc(&pv_bo_made[kind]);
 +   p_atomic_add(&pv_bo_us[kind], (os_time_get_nano() - from) / 1000);
@@ -32085,7 +32701,7 @@ index 00000000..8e0d850f
 +      *alloc_size = bo->base.size;
 +
 +   uint64_t paging_fence_value = map.PagingFenceValue;
-+   status = radv_wddm2_make_allocation_resident(ws, bo->base.handle, &paging_fence_value);
++   status = radv_wddm2_make_allocation_resident(ws, bo->base.handle, 4000, &paging_fence_value);
 +   if (!NT_SUCCESS(status)) {
 +      fprintf(stderr, "radv/wddm2: MakeResident failed: 0x%X\n", (unsigned)status);
 +      result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -32209,21 +32825,8 @@ index 00000000..8e0d850f
 +static void pv_shown_gone(uint32_t handle, uint64_t size);
 +
 +static void
-+radv_wddm2_bo_destroy_job(void *job, void *gdata, int thread_index)
++radv_wddm2_bo_destroyed(struct radv_wddm2_winsys *ws, struct radv_wddm2_bo *bo, NTSTATUS status)
 +{
-+   struct radv_wddm2_bo *bo = job;
-+   struct radv_wddm2_winsys *ws = bo->ws;
-+
-+   if (!bo->zeros_va || bo->base.size >= 64 * 1024)
-+      pv_shown_gone(bo->base.handle, bo->base.size);
-+
-+   /* Destroying the allocation releases its residency and its GPU mapping once the work queued
-+    * before it is done (evicting it first wouldn't wait). A VA range that MapGpuVirtualAddress
-+    * picked is released with it: freeing it here as well could free a range that another
-+    * allocation got in the meantime.
-+    */
-+   NTSTATUS status = bo->resource_h ? radv_wddm2_destroy_resource(ws, bo->resource_h)
-+                                    : radv_wddm2_destroy_allocation(ws, bo->base.handle);
 +   if (!NT_SUCCESS(status))
 +      fprintf(stderr, "radv/wddm2: DestroyAllocation2 failed: 0x%X\n", (unsigned)status);
 +
@@ -32243,7 +32846,77 @@ index 00000000..8e0d850f
 +
 +   if (bo->own_memory)
 +      VirtualFree(bo->own_memory, 0, MEM_RELEASE);
++   p_atomic_add(&pv_freeing_bytes, -(int64_t)bo->base.size);
++   p_atomic_dec(&pv_freeing_count);
++   FREE(bo->rest);
 +   FREE(bo);
++}
++
++static void
++radv_wddm2_destroy_parts(struct radv_wddm2_winsys *ws, const D3DKMT_HANDLE *parts, unsigned count)
++{
++   const D3DKMT_DESTROYALLOCATION2 destroy = {.hDevice = ws->device_h, .phAllocationList = parts, .AllocationCount = count};
++   const NTSTATUS status = WDDM2_DISPATCH(DestroyAllocation2(&destroy));
++   if (!NT_SUCCESS(status))
++      for (unsigned i = 0; i < count; i++)
++         radv_wddm2_destroy_allocation(ws, parts[i]);
++   p_atomic_inc(&pv_free_calls);
++}
++
++/* All that waits, in one call: each call waits for the card's work queued before it, so one for each buffer fell
++ * behind and gigabytes that were let go stayed on the card. */
++static void
++radv_wddm2_bo_destroy_job(void *job, void *gdata, int thread_index)
++{
++   struct radv_wddm2_winsys *ws = job;
++   struct radv_wddm2_bo *bo = p_atomic_xchg(&ws->freed, NULL);
++
++   while (bo) {
++      struct radv_wddm2_bo *group[256];
++      D3DKMT_HANDLE handles[256], parts[256];
++      unsigned count = 0, num_parts = 0;
++
++      for (; bo && count < ARRAY_SIZE(group); bo = bo->next_freed) {
++         /* The title's memory first loses its place in the tables, as before. */
++         if (!bo->zeros_va || bo->base.size >= 64 * 1024)
++            pv_shown_gone(bo->base.handle, bo->base.size);
++         for (unsigned i = 0; i < bo->num_rest; i++) {
++            parts[num_parts++] = bo->rest[i];
++            if (num_parts == ARRAY_SIZE(parts)) {
++               radv_wddm2_destroy_parts(ws, parts, num_parts);
++               num_parts = 0;
++            }
++         }
++         group[count] = bo;
++         handles[count++] = bo->base.handle;
++         if (bo->resource_h) {
++            bo = bo->next_freed;
++            break;
++         }
++      }
++
++      if (num_parts)
++         radv_wddm2_destroy_parts(ws, parts, num_parts);
++
++      /* A shared one goes by its resource, by itself. */
++      const bool shared = group[count - 1]->resource_h != 0;
++      const unsigned plain = count - shared;
++      NTSTATUS status = 0;
++      if (plain) {
++         const D3DKMT_DESTROYALLOCATION2 destroy = {
++            .hDevice = ws->device_h,
++            .phAllocationList = handles,
++            .AllocationCount = plain,
++         };
++         status = WDDM2_DISPATCH(DestroyAllocation2(&destroy));
++         p_atomic_inc(&pv_free_calls);
++      }
++      for (unsigned i = 0; i < plain; i++)
++         radv_wddm2_bo_destroyed(
++            ws, group[i], NT_SUCCESS(status) || plain == 1 ? status : radv_wddm2_destroy_allocation(ws, handles[i]));
++      if (shared)
++         radv_wddm2_bo_destroyed(ws, group[plain], radv_wddm2_destroy_resource(ws, group[plain]->resource_h));
++   }
 +}
 +
 +static void
@@ -32268,8 +32941,12 @@ index 00000000..8e0d850f
 +
 +   radv_wddm2_bo_unmap(_ws, _bo, false);
 +   pv_home_remove(ws, bo->base.handle);
++   for (unsigned i = 0; i < bo->num_rest; i++)
++      pv_home_remove(ws, bo->rest[i]);
 +   if (bo->beside_card)
 +      p_atomic_add(&pv_beside_card, -(int64_t)bo->base.size);
++   if (bo->resting)
++      p_atomic_add(&pv_resting, -(int64_t)bo->resting);
 +   radv_wddm2_bo_track(bo, false);
 +
 +   if (ws->debug_all_bos)
@@ -32279,7 +32956,20 @@ index 00000000..8e0d850f
 +
 +   if (bo->flags & RADEON_FLAG_REPLAYABLE)
 +      p_atomic_inc(&ws->pending_replayable_destroys);
-+   util_queue_add_job(&ws->destroy_queue, bo, NULL, radv_wddm2_bo_destroy_job, NULL, 0);
++
++   const int64_t waiting = p_atomic_add_return(&pv_freeing_bytes, (int64_t)bo->base.size);
++   p_atomic_inc(&pv_freeing_count);
++   if (waiting > p_atomic_read(&pv_freeing_most))
++      p_atomic_set(&pv_freeing_most, waiting);
++   struct radv_wddm2_bo *before = p_atomic_read(&ws->freed), *seen;
++   do {
++      seen = before;
++      bo->next_freed = seen;
++      before = p_atomic_cmpxchg_ptr(&ws->freed, seen, bo);
++   } while (before != seen);
++   /* The one that finds the list empty starts the job, which takes all of it. */
++   if (!seen)
++      util_queue_add_job(&ws->destroy_queue, ws, NULL, radv_wddm2_bo_destroy_job, NULL, 0);
 +}
 +
 +/* PV_SUBSTATS: whose memory each 64 KiB of the title's addresses shows, to tell memory let go while they still show it. */
@@ -32327,6 +33017,23 @@ index 00000000..8e0d850f
 +   const struct radv_wddm2_bo *zero_bo = radv_wddm2_bo(ws->null_prt_bug.bo);
 +   const uint64_t low_va = radv_wddm2_virtual_bo_get_low_addr(parent);
 +   uint32_t op_count = 1;
++
++   if (bo && bo->num_rest) {
++      for (uint64_t done = 0; done < size;) {
++         const unsigned at = (bo_offset + done) / RADV_WDDM2_PART;
++         const uint64_t inside = (bo_offset + done) % RADV_WDDM2_PART, bytes = MIN2(size - done, RADV_WDDM2_PART - inside);
++         struct radv_wddm2_bo part = *bo;
++         part.num_rest = 0;
++         part.base.size = RADV_WDDM2_PART;
++         part.base.handle = at ? bo->rest[at - 1] : bo->base.handle;
++         const VkResult bound = radv_wddm2_bo_virtual_bind(_ws, _ctx, ip_type, ring_index, _parent, offset + done, bytes,
++                                                           &part.base, inside);
++         if (bound != VK_SUCCESS)
++            return bound;
++         done += bytes;
++      }
++      return VK_SUCCESS;
++   }
 +
 +   assert(parent->base.is_virtual);
 +   assert(!bo || !bo->base.is_virtual);
@@ -32381,6 +33088,9 @@ index 00000000..8e0d850f
 +      for (uint32_t i = 1; i < op_count; i++) {
 +         const uint64_t chunk_offset = (i - 1) * zero_bo->base.size;
 +         const uint64_t chunk_size = MIN2(size - chunk_offset, zero_bo->base.size);
++         /* Neighbours show different zeros, so that they fit in one update. */
++         const uint64_t zero_at = (offset + chunk_offset) % zero_bo->base.size;
++         const uint64_t zero_offset = zero_at + chunk_size <= zero_bo->base.size ? zero_at : 0;
 +
 +         ops[i] = (D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION){
 +            .OperationType = D3DDDI_UPDATEGPUVIRTUALADDRESS_MAP_PROTECT,
@@ -32389,6 +33099,7 @@ index 00000000..8e0d850f
 +                  .BaseAddress = low_va + offset + chunk_offset,
 +                  .SizeInBytes = chunk_size,
 +                  .hAllocation = zero_bo->base.handle,
++                  .AllocationOffsetInBytes = zero_offset,
 +                  .AllocationSizeInBytes = chunk_size,
 +                  .DriverProtection = 1,
 +               },
@@ -32401,6 +33112,12 @@ index 00000000..8e0d850f
 +    */
 +   struct radv_wddm2_queue *queue;
 +   VkResult result = radv_wddm2_ctx_get_queue(ctx, ip_type, ring_index, &queue);
++   if (result == VK_SUCCESS && queue->keeps_binds) {
++      for (uint32_t i = 0; i < op_count; i++)
++         if (!radv_wddm2_queue_keep_bind(queue, i > 0, &ops[i]))
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      op_count = 0;
++   }
 +   for (uint32_t i = 0; result == VK_SUCCESS && i < op_count; i++) {
 +      uint64_t fence_value;
 +      result = radv_wddm2_queue_begin_vm_update(queue, &fence_value);
@@ -32552,10 +33269,10 @@ index 00000000..8e0d850f
 +}
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.h b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.h
 new file mode 100644
-index 00000000..ca975466
+index 00000000..21eff607
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.h
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,143 @@
 +/*
 + * Copyright © 2020 Valve Corporation
 + *
@@ -32605,6 +33322,8 @@ index 00000000..ca975466
 +#define RADV_WDDM2_NO_SCENE          (RADV_WDDM2_ZEROS_START + RADV_WDDM2_ZEROS_SIZE - (32ull << 30))
 +#define RADV_WDDM2_TITLE_START       (2ull << 30)
 +#define RADV_WDDM2_TITLE_END         (1ull << 37)
++/* How far past the title's last address reads find zeros. */
++#define RADV_WDDM2_OVER_TITLE        (32ull << 30)
 +
 +/* The bit that tells the two views of a sparse residency buffer apart, and the one above it the kind of
 + * address, as PengVIn's ac_nir_fixup_smem_loads_null_prt.c reads them: with the bit above set (RADV's own
@@ -32613,7 +33332,7 @@ index 00000000..ca975466
 + */
 +#define RADV_WDDM2_PRT_WA_CONTROL_BIT 44
 +
-+void radv_wddm2_unmap_under_title(struct radv_wddm2_winsys *ws);
++void radv_wddm2_unmap_around_title(struct radv_wddm2_winsys *ws);
 +void radv_wddm2_zeros_init(struct radv_wddm2_winsys *ws);
 +void radv_wddm2_zeros_make_sink(struct radv_wddm2_winsys *ws);
 +void radv_wddm2_try_lock(struct radv_wddm2_winsys *ws);
@@ -32631,8 +33350,15 @@ index 00000000..ca975466
 +   struct radv_wddm2_winsys *ws;
 +
 +   enum radeon_bo_flag flags;
++   uint8_t asked_priority;
 +   /* Asked for on the card and made in system memory, as the card was full (counted in pv_beside_card). */
 +   bool beside_card;
++
++   /* The next one that waits to be freed (ws->freed). */
++   struct radv_wddm2_bo *next_freed;
++
++   /* Its size while nobody reads it (radv_wddm2_bo_priority 0). */
++   uint64_t resting;
 +
 +   /* Sparse residency buffer that might be read with SMEM: base.va is the HIGH alias, and the
 +    * LOW one (without RADV_WDDM2_PRT_WA_CONTROL_BIT) maps the zeroed BO where nothing is bound.
@@ -32664,7 +33390,15 @@ index 00000000..ca975466
 +      uint64_t va, size;
 +   } pieces[8];
 +   unsigned num_pieces;
++
++   /* A large buffer that only the card reaches is made of several allocations, one behind the other in the card's
++    * addresses (radv_wddm2_bo_create_internal). base.handle is the first, these are the others. */
++   D3DKMT_HANDLE *rest;
++   unsigned num_rest;
 +};
++
++/* The size of each of them but the last. */
++#define RADV_WDDM2_PART (16ull << 20)
 +
 +static inline struct radv_wddm2_bo *
 +radv_wddm2_bo(struct radeon_winsys_bo *bo)
@@ -32684,10 +33418,10 @@ index 00000000..ca975466
 +#endif /* RADV_WDDM2_BO_H */
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.c
 new file mode 100644
-index 00000000..90330475
+index 00000000..3ca94ab8
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.c
-@@ -0,0 +1,1709 @@
+@@ -0,0 +1,2032 @@
 +/*
 + * Copyright © 2020 Valve Corporation
 + *
@@ -32947,6 +33681,9 @@ index 00000000..90330475
 +      ws->base.buffer_destroy(&ws->base, queue->aux_bo);
 +      queue->aux_bo = NULL;
 +   }
++   for (unsigned i = 0; i < 2; i++)
++      free(queue->binds[i].ops);
++   memset(queue->binds, 0, sizeof(queue->binds));
 +   if (queue->tables) {
 +      ws->base.buffer_destroy(&ws->base, queue->tables->bo);
 +      FREE(queue->tables);
@@ -32977,8 +33714,16 @@ index 00000000..90330475
 +{
 +   NTSTATUS status;
 +   uint32_t node;
++   static uint32_t made;
 +
 +   queue->hw_ip = hw_ip;
++   if (hw_ip == AMD_IP_GFX) {
++      queue->number = p_atomic_inc_return(&made) - 1;
++      if (getenv("PV_SUBSTATS"))
++         fprintf(stderr, "radv/wddm2: graphics queue %u: priority %d, ring %u\n", queue->number, priority, queue->ring);
++   } else {
++      queue->number = 3;
++   }
 +
 +   /* Without hardware scheduling, high and realtime priority compute queues use the "High Priority Compute" node
 +    * when the adapter has one, like AMD's driver. The KMD identifies that node by engine id 0x1a instead of 5 in the
@@ -33153,6 +33898,7 @@ index 00000000..90330475
 +{
 +   assert(ring < RADV_WDDM2_MAX_RINGS_PER_TYPE);
 +   struct radv_wddm2_queue *q = &ctx->queues[ip_type][ring];
++   q->ring = ring;
 +
 +   if (!q->context_h && radv_wddm2_queue_init(ctx->ws, ip_type, ctx->priority, NULL, q) != VK_SUCCESS)
 +      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -33222,7 +33968,20 @@ index 00000000..90330475
 +{
 +   struct radv_wddm2_ctx *ctx = radv_wddm2_ctx(rwctx);
 +   assert(ring_index >= 0 && ring_index < RADV_WDDM2_MAX_RINGS_PER_TYPE);
-+   struct radv_wddm2_fence *submit_fence = &ctx->queues[ip_type][ring_index].submit_fence;
++   struct radv_wddm2_queue *queue = &ctx->queues[ip_type][ring_index];
++   struct radv_wddm2_fence *submit_fence = &queue->submit_fence;
++
++   /* Binds that signal their timeline themselves. The timeline may be gone, with its binds then. */
++   if (queue->binds_fence) {
++      const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU wait = {
++         .hDevice = ctx->ws->device_h,
++         .ObjectCount = 1,
++         .ObjectHandleArray = &queue->binds_fence,
++         .FenceValueArray = &queue->binds_value,
++      };
++      WDDM2_DISPATCH(WaitForSynchronizationObjectFromCpu(&wait));
++      queue->binds_fence = 0;
++   }
 +
 +   /* Nothing was submitted on this ring. */
 +   if (!submit_fence->handle || !submit_fence->wait_value)
@@ -33740,6 +34499,8 @@ index 00000000..90330475
 +   return NULL;
 +}
 +
++static uint64_t pv_bind_stats[6];
++
 +/* Waits that need no packet to the kernel, as in PengVIn's amdgpu winsys (radv_pv_card_wait_impl.h): the value is
 + * reached already, or this very queue signals it, and an ordered submission starts with a barrier on all work before
 + * it. A kernel wait on the own queue empties the card instead. PV_KEEP_WAITS=1 leaves them all in; =2 only the own
@@ -33747,6 +34508,16 @@ index 00000000..90330475
 + */
 +static uint64_t pv_sub_stats[8];
 +enum { PV_STAT_SUBMIT, PV_STAT_IBS, PV_STAT_EMPTY, PV_STAT_OVER, PV_STAT_ORDERED, PV_STAT_KERNEL, PV_STAT_SAME, PV_STAT_SIGNAL };
++
++/* Waits given to the kernel, by the queue that waits and the one that signals: graphics 0 and others, compute 0 and
++ * others; 4: nobody of ours has queued the value yet, 5: no timeline of our own. Empty submissions: what they hold. */
++static uint64_t pv_wait_pairs[4][6], pv_empties[4];
++
++static unsigned
++pv_queue_kind(const struct radv_wddm2_queue *queue)
++{
++   return MIN2(queue->number, 3);
++}
 +
 +static int
 +pv_env_number(int *held, const char *name)
@@ -33797,6 +34568,92 @@ index 00000000..90330475
 +   return false;
 +}
 +
++static void
++pv_wait_told(const struct radv_wddm2_queue *queue, const struct vk_sync_wait *wait)
++{
++   unsigned from = 5;
++   if ((wait->sync->flags & VK_SYNC_IS_TIMELINE) && !(wait->sync->flags & (VK_SYNC_IS_SHAREABLE | VK_SYNC_IS_SHARED))) {
++      struct vk_wddm2_monitored_fence *fence = vk_sync_as_wddm2_monitored_fence(wait->sync);
++      pv_fence_lock(fence);
++      from = fence->queued_on && wait->wait_value <= fence->queued_to ? pv_queue_kind(fence->queued_on) : 4;
++      pv_fence_unlock(fence);
++   }
++   p_atomic_inc(&pv_wait_pairs[pv_queue_kind(queue)][from]);
++}
++
++/* PV_BUBBLE=1 (test): how long the card had done all a queue was given while the queue's next work still waited for a
++ * fence. A thread looks every few microseconds. */
++#define PV_BUBBLES 1024
++static struct {
++   const uint64_t *done, *map;
++   uint64_t before, value;
++   LONGLONG free_at;
++} pv_bubble[PV_BUBBLES];
++static uint32_t pv_bubble_in, pv_bubble_lock;
++
++static DWORD WINAPI
++pv_bubble_thread(void *data)
++{
++   LARGE_INTEGER f, t;
++   QueryPerformanceFrequency(&f);
++   QueryPerformanceCounter(&t);
++   LONGLONG told = t.QuadPart, sum = 0, steps[5] = {0};
++   uint64_t looked = 0, stood = 0, waited = 0;
++   uint32_t out = 0;
++   while (true) {
++      const uint32_t in = p_atomic_read(&pv_bubble_in);
++      QueryPerformanceCounter(&t);
++      looked++;
++      while (out != in) {
++         const uint32_t at = out % PV_BUBBLES;
++         if (!pv_bubble[at].free_at && p_atomic_read(pv_bubble[at].done) >= pv_bubble[at].before)
++            pv_bubble[at].free_at = t.QuadPart;
++         if (p_atomic_read(pv_bubble[at].map) < pv_bubble[at].value)
++            break;
++         waited++;
++         if (pv_bubble[at].free_at) {
++            const LONGLONG us = (t.QuadPart - pv_bubble[at].free_at) * 1000000 / f.QuadPart;
++            stood++;
++            sum += us;
++            steps[us < 20 ? 0 : us < 100 ? 1 : us < 300 ? 2 : us < 1000 ? 3 : 4]++;
++         }
++         out++;
++      }
++      if (t.QuadPart - told > 10 * f.QuadPart) {
++         told = t.QuadPart;
++         fprintf(stderr, "radv/wddm2: 10 s: waits of queues with work %" PRIu64 ", the card empty meanwhile %" PRIu64 " times, %" PRId64
++                         " ms in all (under 20 us %" PRId64 ", 100 %" PRId64 ", 300 %" PRId64 ", 1000 %" PRId64 ", more %" PRId64
++                         "); looked %" PRIu64 " times\n",
++                 waited, stood, sum / 1000, steps[0], steps[1], steps[2], steps[3], steps[4], looked);
++         looked = stood = waited = 0;
++         sum = 0;
++         memset(steps, 0, sizeof(steps));
++      }
++      YieldProcessor();
++   }
++   return 0;
++}
++
++static void
++pv_bubble_note(const struct radv_wddm2_queue *queue, const struct vk_sync_wait *wait)
++{
++   while (p_atomic_cmpxchg(&pv_bubble_lock, 0, 1))
++      ;
++   static bool begun;
++   if (!begun) {
++      begun = true;
++      CreateThread(NULL, 0, pv_bubble_thread, NULL, 0, NULL);
++   }
++   const uint32_t at = pv_bubble_in % PV_BUBBLES;
++   pv_bubble[at].done = queue->submit_fence.value_map;
++   pv_bubble[at].before = queue->submit_fence.wait_value;
++   pv_bubble[at].map = vk_sync_as_wddm2_monitored_fence(wait->sync)->value_map;
++   pv_bubble[at].value = vk_wddm2_monitored_fence_value(wait->sync, wait->wait_value);
++   pv_bubble[at].free_at = 0;
++   p_atomic_inc(&pv_bubble_in);
++   p_atomic_set(&pv_bubble_lock, 0);
++}
++
 +/* After the signals are queued. */
 +static void
 +pv_signals_queued(const struct radv_wddm2_queue *queue, uint32_t count, const struct vk_sync_signal *signals)
@@ -33838,6 +34695,20 @@ index 00000000..90330475
 +              p_atomic_read(&pv_sub_stats[PV_STAT_SIGNAL]), p_atomic_read(&pv_bo_made[0]), p_atomic_read(&pv_bo_us[0]),
 +              p_atomic_read(&pv_bo_made[1]), p_atomic_read(&pv_bo_us[1]), p_atomic_read(&pv_bo_made[2]),
 +              p_atomic_read(&pv_bo_us[2]), (uint64_t)GetTickCount64());
++   if (n % 16384 == 0) {
++      for (unsigned i = 0; i < 4; i++)
++         fprintf(stderr, "radv/wddm2: waits of %s: for queue 0 %" PRIu64 ", 1 %" PRIu64 ", 2 %" PRIu64 ", others %" PRIu64
++                         ", not queued yet %" PRIu64 ", others' %" PRIu64 "\n",
++                 (const char *[]){"queue 0", "queue 1", "queue 2", "others"}[i],
++                 p_atomic_read(&pv_wait_pairs[i][0]), p_atomic_read(&pv_wait_pairs[i][1]), p_atomic_read(&pv_wait_pairs[i][2]),
++                 p_atomic_read(&pv_wait_pairs[i][3]), p_atomic_read(&pv_wait_pairs[i][4]), p_atomic_read(&pv_wait_pairs[i][5]));
++      fprintf(stderr, "radv/wddm2: binds: straight %" PRIu64 ", after the queue's wait %" PRIu64 ", the long way %" PRIu64
++                      ", ranges %" PRIu64 ", refused together %" PRIu64 ", one by one %" PRIu64 "\n",
++              p_atomic_read(&pv_bind_stats[0]), p_atomic_read(&pv_bind_stats[1]), p_atomic_read(&pv_bind_stats[2]),
++              p_atomic_read(&pv_bind_stats[3]), p_atomic_read(&pv_bind_stats[4]), p_atomic_read(&pv_bind_stats[5]));
++      fprintf(stderr, "radv/wddm2: empty submissions: nothing %" PRIu64 ", waits %" PRIu64 ", signals %" PRIu64 ", both %" PRIu64 "\n",
++              p_atomic_read(&pv_empties[0]), p_atomic_read(&pv_empties[1]), p_atomic_read(&pv_empties[2]), p_atomic_read(&pv_empties[3]));
++   }
 +}
 +
 +/* PV_SLOW=<us>: names every call to the kernel that takes at least that long, with the submissions on their way. */
@@ -34004,6 +34875,8 @@ index 00000000..90330475
 +   if (wait_count || submit->cs_count || signal_count)
 +      queue->vm_fence_stale = true;
 +   pv_substats(submit);
++   if (!submit->cs_count)
++      p_atomic_inc(&pv_empties[(wait_count > 0) + 2 * (signal_count > 0)]);
 +
 +   if (wait_count > 0) {
 +      STACK_ARRAY(D3DKMT_HANDLE, handles, wait_count);
@@ -34019,6 +34892,10 @@ index 00000000..90330475
 +         if (pv_wait_leaves_kernel(queue, submit->ordered, &waits[i]))
 +            continue;
 +         p_atomic_inc(&pv_sub_stats[PV_STAT_KERNEL]);
++         pv_wait_told(queue, &waits[i]);
++         static int bubble = -1;
++         if (unlikely(pv_env_number(&bubble, "PV_BUBBLE")) && submit->cs_count)
++            pv_bubble_note(queue, &waits[i]);
 +         count =
 +            radv_wddm2_add_unique_fence(handles, values, count, vk_sync_as_wddm2_monitored_fence(waits[i].sync)->handle,
 +                                        vk_wddm2_monitored_fence_value(waits[i].sync, waits[i].wait_value));
@@ -34097,6 +34974,184 @@ index 00000000..90330475
 +   }
 +
 +   return VK_SUCCESS;
++}
++
++/* The binds of a submission in as few steps as Windows takes. Bind by bind each update waited for the one before it,
++ * two for each range, between a wait and a signal of the queue: every step goes through the kernel's worker, and the
++ * card stood empty meanwhile (measured: 8 to 17% of the time).
++ *
++ * An update waits for a value of a fence and signals the next one. So where the submission signals a timeline two
++ * steps above its last value, the updates wait for that timeline and signal it themselves. Three steps above it, the
++ * queue signals the first step, after waits for other fences. PV_OLD_BINDS=1: one by one, as before.
++ */
++enum { PV_BINDS_DIRECT, PV_BINDS_QUEUE, PV_BINDS_OTHER, PV_BINDS_RANGES, PV_BINDS_REFUSED, PV_BINDS_SINGLE };
++
++bool
++radv_wddm2_queue_keep_bind(struct radv_wddm2_queue *queue, bool alias, const D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *op)
++{
++   if (queue->binds[alias].count == queue->binds[alias].room) {
++      const uint32_t room = MAX2(queue->binds[alias].room * 2, 64);
++      void *ops = realloc(queue->binds[alias].ops, room * sizeof(*op));
++      if (!ops)
++         return false;
++      queue->binds[alias].ops = ops;
++      queue->binds[alias].room = room;
++   }
++   queue->binds[alias].ops[queue->binds[alias].count++] = *op;
++   return true;
++}
++
++static bool
++radv_wddm2_binds_begin(struct radeon_winsys_ctx *_ctx)
++{
++   static int old = -1;
++   struct radv_wddm2_queue *queue;
++   if (pv_env_number(&old, "PV_OLD_BINDS") ||
++       radv_wddm2_ctx_get_queue(radv_wddm2_ctx(_ctx), AMD_IP_GFX, 0, &queue) != VK_SUCCESS)
++      return false;
++   queue->binds[0].count = queue->binds[1].count = 0;
++   queue->keeps_binds = true;
++   return true;
++}
++
++static NTSTATUS
++pv_update_addresses(struct radv_wddm2_ctx *ctx, struct radv_wddm2_queue *queue,
++                    const D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *ops, uint32_t count, D3DKMT_HANDLE fence,
++                    uint64_t value)
++{
++   const D3DKMT_UPDATEGPUVIRTUALADDRESS update = {
++      .hDevice = ctx->ws->device_h,
++      .hContext = queue->context_h,
++      .hFenceObject = fence,
++      .FenceValue = value,
++      .Operations = (D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *)ops,
++      .NumOperations = count,
++   };
++   return WDDM2_DISPATCH(UpdateGpuVirtualAddress(&update));
++}
++
++/* By the queue's own VM fence: all in one update, or one by one where Windows refuses that. */
++static VkResult
++pv_update_by_vm_fence(struct radv_wddm2_ctx *ctx, struct radv_wddm2_queue *queue,
++                      const D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *ops, uint32_t count)
++{
++   for (uint32_t at = 0, step = count; at < count; at += step) {
++      uint64_t value;
++      VkResult result = radv_wddm2_queue_begin_vm_update(queue, &value);
++      if (result != VK_SUCCESS)
++         return result;
++      NTSTATUS status = pv_update_addresses(ctx, queue, ops + at, step, queue->vm_fence.handle, value);
++      if (!NT_SUCCESS(status) && step > 1) {
++         p_atomic_inc(&pv_bind_stats[PV_BINDS_REFUSED]);
++         step = 1;
++         status = pv_update_addresses(ctx, queue, ops + at, step, queue->vm_fence.handle, value);
++      }
++      if (!NT_SUCCESS(status)) {
++         fprintf(stderr, "radv/wddm2: UpdateGpuVirtualAddress failed: 0x%X\n", (unsigned)status);
++         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      }
++      if (step == 1)
++         p_atomic_inc(&pv_bind_stats[PV_BINDS_SINGLE]);
++      radv_wddm2_queue_end_vm_update(queue);
++   }
++   return VK_SUCCESS;
++}
++
++static VkResult
++radv_wddm2_binds_send(struct radeon_winsys_ctx *_ctx, VkResult kept, uint32_t wait_count,
++                      const struct vk_sync_wait *waits, uint32_t signal_count, const struct vk_sync_signal *signals)
++{
++   struct radv_wddm2_ctx *ctx = radv_wddm2_ctx(_ctx);
++   struct radv_wddm2_queue *queue = &ctx->queues[AMD_IP_GFX][0];
++   const struct radv_winsys_submit_info nothing = {.ip_type = AMD_IP_GFX};
++   queue->keeps_binds = false;
++   if (kept != VK_SUCCESS)
++      return kept;
++   p_atomic_add(&pv_bind_stats[PV_BINDS_RANGES], queue->binds[0].count);
++
++   struct vk_wddm2_monitored_fence *fence = NULL;
++   uint64_t before = 0, last = 0;
++   if (signal_count == 1 && (signals[0].sync->flags & VK_SYNC_IS_TIMELINE) &&
++       !(signals[0].sync->flags & (VK_SYNC_IS_SHAREABLE | VK_SYNC_IS_SHARED))) {
++      fence = vk_sync_as_wddm2_monitored_fence(signals[0].sync);
++      last = signals[0].signal_value;
++      pv_fence_lock(fence);
++      before = fence->queued_to;
++      pv_fence_unlock(fence);
++   }
++   const uint64_t steps = fence && last > before ? last - before : 0;
++
++   D3DKMT_HANDLE handles[8];
++   uint64_t values[8];
++   uint32_t others = 0;
++   bool fits = queue->binds[0].count && queue->binds[1].count && (steps == 2 || steps == 3);
++   for (uint32_t i = 0; fits && i < wait_count; i++) {
++      struct vk_wddm2_monitored_fence *on = vk_sync_as_wddm2_monitored_fence(waits[i].sync);
++      const uint64_t value = vk_wddm2_monitored_fence_value(waits[i].sync, waits[i].wait_value);
++      if ((on == fence && value <= before) ||
++          ((waits[i].sync->flags & VK_SYNC_IS_TIMELINE) && p_atomic_read(on->value_map) >= value))
++         continue;
++      if (on == fence || others + 1 >= ARRAY_SIZE(handles))
++         fits = false;
++      else
++         others = radv_wddm2_add_unique_fence(handles, values, others, on->handle, value);
++   }
++   fits &= steps == 3 || !others;
++
++   if (fits) {
++      uint64_t at = before;
++      NTSTATUS status = STATUS_SUCCESS;
++      if (steps == 3) {
++         /* The value before it comes first, or this one would pass it. */
++         handles[others] = fence->handle;
++         values[others] = before;
++         at++;
++         status = radv_wddm2_queue_wait(queue, others + 1, handles, values);
++         if (NT_SUCCESS(status))
++            status = radv_wddm2_queue_signal(queue, 1, &fence->handle, &at);
++         queue->vm_fence_stale = true;
++         if (!NT_SUCCESS(status)) {
++            fprintf(stderr, "radv/wddm2: queuing the wait of a bind failed: 0x%X\n", (unsigned)status);
++            return VK_ERROR_DEVICE_LOST;
++         }
++      }
++      unsigned done = 0;
++      for (; done < 2; done++, at++) {
++         status = pv_update_addresses(ctx, queue, queue->binds[done].ops, queue->binds[done].count, fence->handle, at);
++         if (!NT_SUCCESS(status))
++            break;
++      }
++      if (done == 2) {
++         assert(at == last);
++         p_atomic_inc(&pv_bind_stats[steps == 3 ? PV_BINDS_QUEUE : PV_BINDS_DIRECT]);
++         pv_signals_queued(queue, 1, signals);
++         queue->binds_fence = fence->handle;
++         queue->binds_value = last;
++         return VK_SUCCESS;
++      }
++      /* Windows refuses them together: the rest by the queue, after what is under way. */
++      p_atomic_inc(&pv_bind_stats[PV_BINDS_REFUSED]);
++      static uint32_t told;
++      if (p_atomic_inc_return(&told) <= 3)
++         fprintf(stderr, "radv/wddm2: %u binds in one step refused: 0x%X\n", queue->binds[done].count, (unsigned)status);
++      if (at && !NT_SUCCESS(status = radv_wddm2_queue_wait(queue, 1, &fence->handle, &at)))
++         return VK_ERROR_DEVICE_LOST;
++      queue->vm_fence_stale = true;
++      for (; done < 2; done++) {
++         const VkResult result = pv_update_by_vm_fence(ctx, queue, queue->binds[done].ops, queue->binds[done].count);
++         if (result != VK_SUCCESS)
++            return result;
++      }
++      return radv_wddm2_cs_submit(_ctx, &nothing, 0, NULL, signal_count, signals);
++   }
++
++   p_atomic_inc(&pv_bind_stats[PV_BINDS_OTHER]);
++   VkResult result = radv_wddm2_cs_submit(_ctx, &nothing, wait_count, waits, 0, NULL);
++   for (unsigned i = 0; result == VK_SUCCESS && i < 2; i++)
++      result = pv_update_by_vm_fence(ctx, queue, queue->binds[i].ops, queue->binds[i].count);
++   if (result == VK_SUCCESS)
++      result = radv_wddm2_cs_submit(_ctx, &nothing, 0, NULL, signal_count, signals);
++   return result;
 +}
 +
 +/* wsi_common_win32.cpp: 1 set: the host passes fences on. */
@@ -34385,6 +35440,8 @@ index 00000000..90330475
 +   ws->base.cs_grow = radv_winsys_cs_grow;
 +   ws->base.cs_add_buffer = radv_wddm2_cs_add_buffer;
 +   ws->base.cs_submit = radv_wddm2_cs_submit;
++   ws->base.binds_begin = radv_wddm2_binds_begin;
++   ws->base.binds_send = radv_wddm2_binds_send;
 +   /* PV_PRESENT_QUEUE=1: presents wait in the graphics queue, as before. */
 +   if (!getenv("PV_PRESENT_QUEUE"))
 +      ws->base.copy_sync_payloads = radv_wddm2_copy_sync_payloads;
@@ -34399,10 +35456,10 @@ index 00000000..90330475
 +}
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.h b/src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.h
 new file mode 100644
-index 00000000..50971379
+index 00000000..3894bb3e
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.h
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,127 @@
 +/*
 + * Copyright © 2020 Valve Corporation
 + *
@@ -34448,6 +35505,8 @@ index 00000000..50971379
 +
 +struct radv_wddm2_queue {
 +   enum amd_ip_type hw_ip;
++   uint32_t ring;
++   uint32_t number;
 +   uint32_t context_h;
 +   /* Hardware queue, only with hardware scheduling (HAGS). Otherwise work goes to the context. */
 +   uint32_t handle;
@@ -34473,7 +35532,22 @@ index 00000000..50971379
 +   struct radeon_winsys_bo *aux_bo;
 +   /* Tables of calls to lists (radv_pv_pack_impl.h), made on first use. */
 +   struct pv_table_ring *tables;
++   /* The binds of the submission under way (binds_begin): what the addresses show, and their zero-backed aliases. An
++    * update must not name a piece of memory twice, so the two go one after the other.
++    */
++   struct {
++      D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *ops;
++      uint32_t count, room;
++   } binds[2];
++   bool keeps_binds;
++   /* The fence and value the last binds end with, for ctx_wait_idle(); 0: the submit fence says it. */
++   uint32_t binds_fence;
++   uint64_t binds_value;
 +};
++
++/* Keeps an operation of the submission under way; false without memory for it. */
++bool radv_wddm2_queue_keep_bind(struct radv_wddm2_queue *queue, bool alias,
++                                const D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *op);
 +
 +/* The most lists of a graphics submission without a gang; the queue code splits above it. */
 +#define PV_LISTS_AT_MOST 120
@@ -34515,10 +35589,10 @@ index 00000000..50971379
 +#endif /* RADV_WDDM2_CS_H */
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
 new file mode 100644
-index 00000000..b276a1e3
+index 00000000..effde809
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
-@@ -0,0 +1,1067 @@
+@@ -0,0 +1,1082 @@
 +/*
 + * Copyright © 2020 Valve Corporation
 + *
@@ -34564,6 +35638,7 @@ index 00000000..b276a1e3
 +#include "common/amd_family.h"
 +#include "util/macros.h"
 +#include "radv_wddm2_bo.h"
++#include "radv_winsys_cs.h"
 +#include "radv_wddm2_cs.h"
 +#include "radv_wddm2_winsys_public.h"
 +#include "radv_wddm2_wsi.h"
@@ -35050,6 +36125,16 @@ index 00000000..b276a1e3
 +   mem.vram.total_heap_size = props.vram_vis_size + props.vram_inv_size;
 +   mem.cpu_accessible_vram.total_heap_size = props.vram_vis_size;
 +
++   /* (Test) PV_TEST_CHIP=<set apart>,<reached by the processor>,<shared> in MiB: this card as a chip in the processor. */
++   const char *chip = getenv("PV_TEST_CHIP");
++   unsigned set_apart, reached, shared_mib;
++   if (chip && sscanf(chip, "%u,%u,%u", &set_apart, &reached, &shared_mib) == 3) {
++      dev.ids_flags |= AMDGPU_IDS_FLAGS_FUSION;
++      mem.vram.total_heap_size = (uint64_t)set_apart << 20;
++      mem.cpu_accessible_vram.total_heap_size = (uint64_t)MIN2(reached, set_apart) << 20;
++      mem.gtt.total_heap_size = (uint64_t)shared_mib << 20;
++   }
++
 +   /* The KMD reports WGP masks per SE and SA: widen them to CU masks laid out like the amdgpu
 +    * kernel driver's cu_bitmap (SEs 4+ in columns 2 and 3).
 +    */
@@ -35291,6 +36376,8 @@ index 00000000..b276a1e3
 +   return used;
 +}
 +
++uint64_t radv_wddm2_resting_on_card(LUID luid);
++
 +VkResult
 +radv_wddm2_winsys_query_heap_info(const struct vk_dx_adapter_info *adapter_info, struct radv_wddm2_heap_info *heap_info)
 +{
@@ -35336,6 +36423,7 @@ index 00000000..b276a1e3
 +   }
 +
 +   heap_info->card_usage = radv_wddm2_card_usage(adapter_info->adapter_luid);
++   heap_info->resting = radv_wddm2_resting_on_card(adapter_info->adapter_luid);
 +
 +   const D3DKMT_CLOSEADAPTER close_adapter = {
 +      .hAdapter = open_adapter.hAdapter,
@@ -35372,9 +36460,10 @@ index 00000000..b276a1e3
 +   struct radv_wddm2_winsys *ws = radv_wddm2_winsys(rws);
 +
 +   pv_home_end(ws);
-+   radv_wddm2_unmap_under_title(ws);
++   radv_wddm2_unmap_around_title(ws);
 +   if (ws->null_prt_bug.bo)
 +      ws->base.buffer_destroy(&ws->base, ws->null_prt_bug.bo);
++   radv_winsys_cs_cache_finish(&ws->base);
 +   struct radeon_winsys_bo *sink = ws->zeros.sink;
 +   util_queue_finish(&ws->destroy_queue);
 +   ws->zeros.sink = NULL;
@@ -35588,10 +36677,10 @@ index 00000000..b276a1e3
 +}
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.h b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.h
 new file mode 100644
-index 00000000..62321ace
+index 00000000..1043cb36
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.h
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,151 @@
 +/*
 + * Copyright © 2016 Red Hat.
 + * Copyright © 2016 Bas Nieuwenhuizen
@@ -35680,6 +36769,8 @@ index 00000000..62321ace
 +    * queued before it is done, which may wait for a semaphore the application signals later.
 +    */
 +   struct util_queue destroy_queue;
++   /* What waits for that, all of it freed by one call. */
++   struct radv_wddm2_bo *freed;
 +   /* Replayable BOs queued for destruction (see radv_wddm2_wait_replayable_destroys()). */
 +   uint32_t pending_replayable_destroys;
 +
@@ -35701,8 +36792,8 @@ index 00000000..62321ace
 +   struct {
 +      simple_mtx_t lock;
 +      struct radeon_winsys_bo *bo;
-+      /* The size of the LOW alias of the addresses under the title's buffer (radv_wddm2_map_under_title). */
-+      uint64_t under_title;
++      /* The aliases of the addresses under and above the title's buffer (radv_wddm2_map_around_title). */
++      uint64_t under_title, over_title;
 +   } null_prt_bug;
 +
 +   /* Addresses that show zeros where nothing is (radv_wddm2_zeros_init). */
@@ -35743,10 +36834,10 @@ index 00000000..62321ace
 +#endif /* RADV_WDDM2_WINSYS_H */
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_public.h b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_public.h
 new file mode 100644
-index 00000000..e4166385
+index 00000000..bd6144d7
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_public.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,82 @@
 +/*
 + * Copyright © 2020 Valve Corporation
 + *
@@ -35817,6 +36908,8 @@ index 00000000..e4166385
 +   uint64_t allocated_gtt;
 +   /* Card memory in use by all programs; 0 if Windows does not say. */
 +   uint64_t card_usage;
++   /* This process's part of that which leaves by itself when the card is full. */
++   uint64_t resting;
 +   uint64_t local_usage;
 +   uint64_t local_budget;
 +   uint64_t non_local_usage;
@@ -35829,7 +36922,7 @@ index 00000000..e4166385
 +#endif /* RADV_WDDM2_WINSYS_PUBLIC_H */
 diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_wsi.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_wsi.c
 new file mode 100644
-index 00000000..c07a980c
+index 00000000..54632883
 --- /dev/null
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_wsi.c
 @@ -0,0 +1,165 @@
@@ -35953,7 +37046,7 @@ index 00000000..c07a980c
 +         /* The copy to the screen must not wait behind the application's frames, which fill the same engine:
 +          * PV_WSI_PRIORITY=0 as D3D12 has it, 100 high. */
 +         const char *priority = getenv("PV_WSI_PRIORITY");
-+         desc.Priority = priority ? atoi(priority) : D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
++         desc.Priority = priority ? atoi(priority) : D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
 +         ID3D12CommandQueue *queue;
 +
 +         if (SUCCEEDED(ID3D12Device_CreateCommandQueue(d3d12_device, &desc, &IID_ID3D12CommandQueue, (void **)&queue)))
@@ -85289,6 +86382,359 @@ index 58373d42..a5179b51 100644
  bool nouveau_ws_context_killed(struct nouveau_ws_context *);
  void nouveau_ws_context_destroy(struct nouveau_ws_context *);
  
+diff --git a/src/util/disk_cache.h b/src/util/disk_cache.h
+index 94681b78..06bef8c3 100644
+--- a/src/util/disk_cache.h
++++ b/src/util/disk_cache.h
+@@ -131,9 +131,9 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
+ }
+ #endif
+ 
+-/* Provide inlined stub functions if the shader cache is disabled. */
++/* Provide inlined stub functions if the shader cache is disabled. That of Windows is in disk_cache_win.c. */
+ 
+-#ifdef ENABLE_SHADER_CACHE
++#if defined(ENABLE_SHADER_CACHE) || DETECT_OS_WINDOWS
+ 
+ /**
+  * Create a new cache object.
+diff --git a/src/util/disk_cache_win.c b/src/util/disk_cache_win.c
+new file mode 100644
+index 00000000..529e7876
+--- /dev/null
++++ b/src/util/disk_cache_win.c
+@@ -0,0 +1,319 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * The disk cache on Windows: one file for each cache, in the folder MESA_SHADER_CACHE_DIR names, without which nothing
++ * is kept. Every record is added at the end in one write, so several processes can use the file. It is read whole when
++ * the cache is made. A file past its size limit is started anew, and those of other drivers are deleted.
++ */
++
++#include "util/detect_os.h"
++
++#if DETECT_OS_WINDOWS
++
++#include <windows.h>
++#include <stdlib.h>
++#include <string.h>
++#include <wchar.h>
++
++#include "util/disk_cache.h"
++#include "util/hash_table.h"
++#include "util/mesa-blake3.h"
++#include "util/simple_mtx.h"
++#include "util/u_math.h"
++
++#define MAGIC 0x31454c4946565052ull
++/* No shader comes near it: a larger one is a damaged record. */
++#define LARGEST (64u << 20)
++
++struct record {
++   uint64_t magic;
++   uint32_t size;
++   uint8_t check[12];
++   cache_key key;
++};
++
++struct disk_cache {
++   simple_mtx_t lock;
++   HANDLE file;
++   /* What the file held. Records point into it. */
++   uint8_t *held;
++   /* cache_key -> struct record, its data behind it */
++   struct hash_table *records;
++   uint64_t size, max_size;
++   blake3_hash driver;
++};
++
++static uint32_t
++key_hash(const void *key)
++{
++   uint32_t hash;
++   memcpy(&hash, key, sizeof(hash));
++   return hash;
++}
++
++static bool
++key_equal(const void *a, const void *b)
++{
++   return !memcmp(a, b, CACHE_KEY_SIZE);
++}
++
++static void
++check_of(const void *data, size_t size, uint8_t check[12])
++{
++   blake3_hash hash;
++   _mesa_blake3_compute(data, size, hash);
++   memcpy(check, hash, 12);
++}
++
++static bool
++from_file(const struct disk_cache *cache, const struct record *record)
++{
++   const uint8_t *at = (const uint8_t *)record;
++   return cache->held && at >= cache->held && at < cache->held + cache->size;
++}
++
++static void
++read_records(struct disk_cache *cache)
++{
++   LARGE_INTEGER length;
++   if (!GetFileSizeEx(cache->file, &length) || !length.QuadPart)
++      return;
++   cache->held = malloc(length.QuadPart);
++   if (!cache->held)
++      return;
++   OVERLAPPED from = {0};
++   while (cache->size < (uint64_t)length.QuadPart) {
++      DWORD got = 0;
++      from.Offset = (DWORD)cache->size;
++      from.OffsetHigh = (DWORD)(cache->size >> 32);
++      const uint64_t left = length.QuadPart - cache->size;
++      if (!ReadFile(cache->file, cache->held + cache->size, left < (256u << 20) ? (DWORD)left : (256u << 20), &got, &from) || !got)
++         break;
++      cache->size += got;
++   }
++
++   /* Records start at multiples of 8. Past a damaged one the next is searched for. */
++   for (uint64_t at = 0; at + sizeof(struct record) <= cache->size;) {
++      const struct record *record = (const struct record *)(cache->held + at);
++      if (record->magic != MAGIC || !record->size || record->size > LARGEST ||
++          at + sizeof(*record) + record->size > cache->size) {
++         at += 8;
++         continue;
++      }
++      _mesa_hash_table_insert(cache->records, record->key, (void *)record);
++      at += align64(sizeof(*record) + record->size, 8);
++   }
++}
++
++static void
++delete_others(const WCHAR *dir, const char *name, const WCHAR *own)
++{
++   WCHAR path[1024];
++   WIN32_FIND_DATAW found;
++   _snwprintf_s(path, ARRAY_SIZE(path), _TRUNCATE, L"%ls\\%hs-*.bin", dir, name);
++   HANDLE search = FindFirstFileW(path, &found);
++   if (search == INVALID_HANDLE_VALUE)
++      return;
++   do {
++      _snwprintf_s(path, ARRAY_SIZE(path), _TRUNCATE, L"%ls\\%ls", dir, found.cFileName);
++      if (_wcsicmp(path, own))
++         DeleteFileW(path);
++   } while (FindNextFileW(search, &found));
++   FindClose(search);
++}
++
++static struct disk_cache *
++create(const char *gpu_name, const char *driver_id, const char *name, uint64_t max_size)
++{
++   WCHAR dir[768], path[1024];
++   const DWORD length = GetEnvironmentVariableW(L"MESA_SHADER_CACHE_DIR", dir, ARRAY_SIZE(dir));
++   if (!length || length >= ARRAY_SIZE(dir))
++      return NULL;
++   /* Its parents are the program's. */
++   CreateDirectoryW(dir, NULL);
++   _snwprintf_s(path, ARRAY_SIZE(path), _TRUNCATE, L"%ls\\%hs-%hs.bin", dir, name, driver_id);
++
++   struct disk_cache *cache = calloc(1, sizeof(*cache));
++   if (!cache)
++      return NULL;
++   WIN32_FILE_ATTRIBUTE_DATA facts;
++   const bool full = GetFileAttributesExW(path, GetFileExInfoStandard, &facts) &&
++                     (((uint64_t)facts.nFileSizeHigh << 32) | facts.nFileSizeLow) > max_size;
++   if (full)
++      DeleteFileW(path);
++   /* Without FILE_WRITE_DATA each write goes to the end, whoever else writes. */
++   cache->file = CreateFileW(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_APPEND_DATA | SYNCHRONIZE,
++                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
++                             FILE_ATTRIBUTE_NORMAL, NULL);
++   cache->records = _mesa_hash_table_create(NULL, key_hash, key_equal);
++   if (cache->file == INVALID_HANDLE_VALUE || !cache->records) {
++      if (cache->file != INVALID_HANDLE_VALUE)
++         CloseHandle(cache->file);
++      if (cache->records)
++         _mesa_hash_table_destroy(cache->records, NULL);
++      free(cache);
++      return NULL;
++   }
++   simple_mtx_init(&cache->lock, mtx_plain);
++   cache->max_size = max_size;
++
++   blake3_hasher hasher;
++   _mesa_blake3_init(&hasher);
++   _mesa_blake3_update(&hasher, gpu_name, strlen(gpu_name) + 1);
++   _mesa_blake3_update(&hasher, driver_id, strlen(driver_id) + 1);
++   _mesa_blake3_final(&hasher, cache->driver);
++
++   read_records(cache);
++   delete_others(dir, name, path);
++   return cache;
++}
++
++struct disk_cache *
++disk_cache_create(const char *gpu_name, const char *driver_id, uint64_t driver_flags)
++{
++   return create(gpu_name, driver_id, "shaders", 256ull << 20);
++}
++
++struct disk_cache *
++disk_cache_create_custom(const char *gpu_name, const char *driver_id, uint64_t driver_flags,
++                         const char *cache_dir_name, uint32_t max_size)
++{
++   return create(gpu_name, driver_id, cache_dir_name, max_size);
++}
++
++void
++disk_cache_destroy(struct disk_cache *cache)
++{
++   if (!cache)
++      return;
++   hash_table_foreach (cache->records, entry) {
++      if (!from_file(cache, entry->data))
++         free(entry->data);
++   }
++   _mesa_hash_table_destroy(cache->records, NULL);
++   CloseHandle(cache->file);
++   simple_mtx_destroy(&cache->lock);
++   free(cache->held);
++   free(cache);
++}
++
++void
++disk_cache_wait_for_idle(struct disk_cache *cache)
++{
++}
++
++void
++disk_cache_put(struct disk_cache *cache, const cache_key key, const void *data, size_t size,
++               struct cache_item_metadata *cache_item_metadata)
++{
++   if (!cache || !size || size > LARGEST)
++      return;
++   simple_mtx_lock(&cache->lock);
++   const bool known = _mesa_hash_table_search(cache->records, key) != NULL;
++   simple_mtx_unlock(&cache->lock);
++   if (known)
++      return;
++
++   const size_t whole = align64(sizeof(struct record) + size, 8);
++   struct record *record = calloc(1, whole);
++   if (!record)
++      return;
++   record->magic = MAGIC;
++   record->size = size;
++   check_of(data, size, record->check);
++   memcpy(record->key, key, CACHE_KEY_SIZE);
++   memcpy(record + 1, data, size);
++
++   simple_mtx_lock(&cache->lock);
++   if (_mesa_hash_table_search(cache->records, key)) {
++      simple_mtx_unlock(&cache->lock);
++      free(record);
++      return;
++   }
++   _mesa_hash_table_insert(cache->records, record->key, record);
++   simple_mtx_unlock(&cache->lock);
++
++   /* A record is never freed while the cache lives, so it is written without the lock. */
++   DWORD written;
++   WriteFile(cache->file, record, (DWORD)whole, &written, NULL);
++}
++
++void
++disk_cache_put_nocopy(struct disk_cache *cache, const cache_key key, void *data, size_t size,
++                      struct cache_item_metadata *cache_item_metadata)
++{
++   disk_cache_put(cache, key, data, size, cache_item_metadata);
++   free(data);
++}
++
++void *
++disk_cache_get(struct disk_cache *cache, const cache_key key, size_t *size)
++{
++   if (size)
++      *size = 0;
++   if (!cache)
++      return NULL;
++   simple_mtx_lock(&cache->lock);
++   struct hash_entry *entry = _mesa_hash_table_search(cache->records, key);
++   const struct record *record = entry ? entry->data : NULL;
++   simple_mtx_unlock(&cache->lock);
++   if (!record)
++      return NULL;
++
++   uint8_t check[12];
++   check_of(record + 1, record->size, check);
++   if (memcmp(check, record->check, sizeof(check))) {
++      disk_cache_remove(cache, key);
++      return NULL;
++   }
++   void *data = malloc(record->size);
++   if (!data)
++      return NULL;
++   memcpy(data, record + 1, record->size);
++   if (size)
++      *size = record->size;
++   return data;
++}
++
++/* Until the next start only: the file is never changed but at its end. What replaces it is written behind it and wins
++ * there. */
++void
++disk_cache_remove(struct disk_cache *cache, const cache_key key)
++{
++   if (!cache)
++      return;
++   simple_mtx_lock(&cache->lock);
++   struct hash_entry *entry = _mesa_hash_table_search(cache->records, key);
++   /* Not freed: another thread may be reading it. */
++   if (entry)
++      _mesa_hash_table_remove(cache->records, entry);
++   simple_mtx_unlock(&cache->lock);
++}
++
++void
++disk_cache_put_key(struct disk_cache *cache, const cache_key key)
++{
++}
++
++bool
++disk_cache_has_key(struct disk_cache *cache, const cache_key key)
++{
++   return false;
++}
++
++void
++disk_cache_compute_key(struct disk_cache *cache, const void *data, size_t size, cache_key key)
++{
++   blake3_hasher hasher;
++   _mesa_blake3_init(&hasher);
++   _mesa_blake3_update(&hasher, cache->driver, sizeof(cache->driver));
++   _mesa_blake3_update(&hasher, data, size);
++   _mesa_blake3_final(&hasher, key);
++}
++
++void
++disk_cache_set_callbacks(struct disk_cache *cache, disk_cache_put_cb put, disk_cache_get_cb get)
++{
++}
++
++#endif
+diff --git a/src/util/meson.build b/src/util/meson.build
+index 5e6ee3c1..ccd7486e 100644
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -40,6 +40,7 @@ files_mesa_util = files(
+   'disk_cache.h',
+   'disk_cache_os.c',
+   'disk_cache_os.h',
++  'disk_cache_win.c',
+   'double.c',
+   'double.h',
+   'enum_operators.h',
 diff --git a/src/util/os_time.c b/src/util/os_time.c
 index 71fc7e30..d06cd261 100644
 --- a/src/util/os_time.c
@@ -87341,6 +88787,19 @@ index 00000000..5625c022
 +typedef void (VKAPI_PTR *PFN_vkCmdEndPassPENGVIN)(VkCommandBuffer cmd, const VkPassEndPENGVIN *end);
 +
 +#endif
+diff --git a/src/vulkan/runtime/vk_pipeline_cache.c b/src/vulkan/runtime/vk_pipeline_cache.c
+index 225ba3a8..822535b6 100644
+--- a/src/vulkan/runtime/vk_pipeline_cache.c
++++ b/src/vulkan/runtime/vk_pipeline_cache.c
+@@ -637,7 +637,7 @@ vk_pipeline_cache_create(struct vk_device *device,
+ 
+    cache->flags = pCreateInfo->flags;
+    cache->weak_ref = info->weak_ref;
+-#ifndef ENABLE_SHADER_CACHE
++#if !defined(ENABLE_SHADER_CACHE) && !DETECT_OS_WINDOWS
+    cache->skip_disk_cache = true;
+ #else
+    cache->skip_disk_cache = info->skip_disk_cache;
 diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
 index 244395d5..971a5e1f 100644
 --- a/src/vulkan/runtime/vk_queue.c
@@ -87611,10 +89070,10 @@ index 00000000..f86f2a99
 +#endif
 diff --git a/src/vulkan/runtime/vk_wddm2_monitored_fence.c b/src/vulkan/runtime/vk_wddm2_monitored_fence.c
 new file mode 100644
-index 00000000..b0c08df7
+index 00000000..1ecaa3ee
 --- /dev/null
 +++ b/src/vulkan/runtime/vk_wddm2_monitored_fence.c
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,593 @@
 +/*
 + * Copyright © 2021 Intel Corporation
 + *
@@ -87673,6 +89132,11 @@ index 00000000..b0c08df7
 +NTSTATUS_to_VkResult(struct vk_device *device,
 +                     NTSTATUS status)
 +{
++   /* Release builds print nothing of vk_errorf() and vk_device_set_lost(). */
++   static uint32_t said = 0;
++   if (!NT_SUCCESS(status) && p_atomic_inc_return(&said) <= 3)
++      fprintf(stderr, "radv/wddm2: Windows refused a fence: 0x%08" PRIx32 "\n", (uint32_t)status);
++
 +   switch (status) {
 +   case STATUS_SUCCESS:
 +      return VK_SUCCESS;
@@ -88858,7 +90322,7 @@ index 00000000..6a85a225
 +if __name__ == '__main__':
 +    main()
 diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
-index 2e56b685..05e2ce86 100644
+index 2e56b685..bfe89a40 100644
 --- a/src/vulkan/wsi/wsi_common.c
 +++ b/src/vulkan/wsi/wsi_common.c
 @@ -229,6 +229,12 @@ wsi_device_init(struct wsi_device *wsi,
@@ -88999,7 +90463,30 @@ index 2e56b685..05e2ce86 100644
        wsi->set_memory_ownership(swapchain->device, image->memory, true);
  
     return result;
-@@ -2705,7 +2727,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+@@ -2682,6 +2704,22 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+       }
+    }
+ 
++   /* The signals around a copy made elsewhere wait for the client's semaphores
++    * only, not for what else the client gave its queue.
++    */
++   struct vk_queue *signal_queue = NULL;
++#ifdef _WIN32
++   static simple_mtx_t signal_mtx = SIMPLE_MTX_INITIALIZER;
++   if (wsi->blit && wsi->win32.get_signal_queue && pPresentInfo->waitSemaphoreCount) {
++      signal_queue = wsi->win32.get_signal_queue(vk_device_to_handle(dev));
++      for (uint32_t i = 0; signal_queue && i < pPresentInfo->swapchainCount; i++) {
++         VK_FROM_HANDLE(wsi_swapchain, swapchain, pPresentInfo->pSwapchains[i]);
++         if (swapchain->blit.type == WSI_SWAPCHAIN_NO_BLIT || swapchain->blit.queue)
++            signal_queue = NULL;
++      }
++   }
++#endif
++
+    /* Wait on the semaphores from the client, do any blits on this queue, and
+     * signal the per-image semaphores/fences.  If a swapchain uses a separate
+     * blit queue, we just signal the blit semaphores here and wait to signal
+@@ -2705,7 +2743,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
              swapchain->get_wsi_image(swapchain, image_index);
  
           bool separate_queue_blit = swapchain->blit.type != WSI_SWAPCHAIN_NO_BLIT &&
@@ -89008,7 +90495,7 @@ index 2e56b685..05e2ce86 100644
  
           /* For TIMING_QUEUE_FULL_EXT, ensure sync objects are signaled,
            * but don't do any real work. */
-@@ -2726,7 +2748,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+@@ -2726,7 +2764,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
            * semaphore for now.
            */
           if (separate_queue_blit) {
@@ -89017,7 +90504,7 @@ index 2e56b685..05e2ce86 100644
              if (swapchain->blit.semaphores[image_index] == VK_NULL_HANDLE) {
                 const VkSemaphoreCreateInfo sem_info = {
                    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-@@ -2745,6 +2767,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+@@ -2745,6 +2783,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
                 .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                 .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                 .semaphore = swapchain->blit.semaphores[image_index],
@@ -89025,7 +90512,25 @@ index 2e56b685..05e2ce86 100644
              };
              continue;
           }
-@@ -2800,29 +2823,44 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+@@ -2774,8 +2813,16 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+          .signalSemaphoreInfoCount = signal_semaphore_count,
+          .pSignalSemaphoreInfos = signal_semaphore_infos,
+       };
+-      VkResult result = wsi_queue_submit2_unordered(wsi, queue, &submit_info,
++#ifdef _WIN32
++      if (signal_queue)
++         simple_mtx_lock(&signal_mtx);
++#endif
++      VkResult result = wsi_queue_submit2_unordered(wsi, signal_queue ? signal_queue : queue, &submit_info,
+                                                     fence_count, fences);
++#ifdef _WIN32
++      if (signal_queue)
++         simple_mtx_unlock(&signal_mtx);
++#endif
+       if (result != VK_SUCCESS) {
+          /* If this failed, everything failed */
+          for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
+@@ -2800,29 +2847,47 @@ wsi_common_queue_present(const struct wsi_device *wsi,
           continue;
  
        bool separate_queue_blit = swapchain->blit.type != WSI_SWAPCHAIN_NO_BLIT &&
@@ -89066,6 +90571,9 @@ index 2e56b685..05e2ce86 100644
 +       * queue, so use the timestamp command buffer of its queue family.
 +       */
 +      struct vk_queue *blit_queue = swapchain->blit.queue ? swapchain->blit.queue : queue;
++      const bool aside = signal_queue && !needs_timing_command_buffer;
++      if (aside)
++         blit_queue = signal_queue;
  
        if (needs_timing_command_buffer) {
           command_buffer_infos[command_buffer_count++] = (VkCommandBufferSubmitInfo) {
@@ -89076,16 +90584,27 @@ index 2e56b685..05e2ce86 100644
           };
        }
  
-@@ -2835,7 +2873,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+@@ -2835,10 +2900,18 @@ wsi_common_queue_present(const struct wsi_device *wsi,
           .signalSemaphoreInfoCount = image_signal_infos[i].semaphore_count,
           .pSignalSemaphoreInfos = image_signal_infos[i].semaphore_infos,
        };
 -      results[i] = wsi_queue_submit2_unordered(wsi, swapchain->blit.queue,
++#ifdef _WIN32
++      if (aside)
++         simple_mtx_lock(&signal_mtx);
++#endif
 +      results[i] = wsi_queue_submit2_unordered(wsi, blit_queue,
                                                 &submit_info,
                                                 image_signal_infos[i].fence_count,
                                                 image_signal_infos[i].fences);
-@@ -2900,7 +2938,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
++#ifdef _WIN32
++      if (aside)
++         simple_mtx_unlock(&signal_mtx);
++#endif
+    }
+ 
+    /* Finally, we can present */
+@@ -2900,7 +2973,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
        if (results[i] != VK_SUCCESS && results[i] != VK_SUBOPTIMAL_KHR)
           continue;
  
@@ -89095,7 +90614,7 @@ index 2e56b685..05e2ce86 100644
           wsi->set_memory_ownership(swapchain->device, mem, false);
        }
 diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
-index cfb921da..75a6e5a2 100644
+index cfb921da..d5988bc4 100644
 --- a/src/vulkan/wsi/wsi_common.h
 +++ b/src/vulkan/wsi/wsi_common.h
 @@ -47,6 +47,7 @@ extern const struct vk_device_entrypoint_table wsi_device_entrypoints;
@@ -89106,12 +90625,17 @@ index cfb921da..75a6e5a2 100644
  struct vk_instance;
  struct vk_queue;
  
-@@ -139,9 +140,12 @@ struct wsi_device {
+@@ -139,9 +140,17 @@ struct wsi_device {
     } x11;
  
     struct {
 +      void *(*get_d3d12_device)(VkDevice device);
        void *(*get_d3d12_command_queue)(VkDevice device);
++      /* A queue of the driver's own that tells D3D12 when a picture is ready. The application's
++       * queue would tell it only after everything submitted there before the present, such as most
++       * of the next frame. NULL: the application's.
++       */
++      struct vk_queue *(*get_signal_queue)(VkDevice device);
        /* Needs to be per VkDevice, not VkPhysicalDevice, depends on queue config */
        bool (*requires_blits)(VkDevice device);
 +      /* The driver can't read the tiled layouts D3D12 chooses: share images in plain rows. */
@@ -89119,7 +90643,7 @@ index cfb921da..75a6e5a2 100644
        VkResult (*create_image_memory)(VkDevice device, void *resource,
                                        const VkAllocationCallbacks *alloc,
                                        VkDeviceMemory *out);
-@@ -207,6 +211,16 @@ struct wsi_device {
+@@ -207,6 +216,16 @@ struct wsi_device {
      */
     struct vk_queue *(*get_blit_queue)(VkDevice device);
  
@@ -89136,7 +90660,7 @@ index cfb921da..75a6e5a2 100644
  #define WSI_CB(cb) PFN_vk##cb cb
     WSI_CB(AllocateMemory);
     WSI_CB(AllocateCommandBuffers);
-@@ -249,6 +263,11 @@ struct wsi_device {
+@@ -249,6 +268,11 @@ struct wsi_device {
     WSI_CB(GetPhysicalDeviceQueueFamilyProperties);
     WSI_CB(GetQueryPoolResults);
     WSI_CB(GetSemaphoreFdKHR);
@@ -89278,7 +90802,7 @@ index 8a1e86f4..06c7a8fe 100644
     chain->extent = pCreateInfo->imageExtent;
     chain->vk_format = pCreateInfo->imageFormat;
 diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
-index e4a26dc9..a0c23d3c 100644
+index e4a26dc9..652506c6 100644
 --- a/src/vulkan/wsi/wsi_common_win32.cpp
 +++ b/src/vulkan/wsi/wsi_common_win32.cpp
 @@ -36,7 +36,7 @@
@@ -89515,7 +91039,7 @@ index e4a26dc9..a0c23d3c 100644
  };
  
  struct wsi_win32_swapchain {
-@@ -105,13 +299,112 @@ struct wsi_win32_swapchain {
+@@ -105,13 +299,122 @@ struct wsi_win32_swapchain {
     mtx_t                      acquire_mutex;
     struct u_cnd_monotonic     acquire_cond;
     uint64_t                     flip_sequence;
@@ -89545,6 +91069,16 @@ index e4a26dc9..a0c23d3c 100644
 +   bool                       tears; /* variable refresh: Windows asks for ALLOW_TEARING */
 +   bool                       on_window; /* the window's own swapchain, no composition visual */
 +   struct wsi_image_timing_request timing_request;
++   /* The present whose copy is under way and which is shown only when told
++    * (wsi_win32_hold_present()).
++    */
++   struct {
++      struct wsi_win32_image *image;
++      uint64_t present_id;
++      uint64_t timing_serial;
++   } held;
++   bool                       holds;
++   bool                       hold_next;
 +   struct wsi_win32_shown     shown;
     struct wsi_win32_image     images[0];
  };
@@ -89628,7 +91162,7 @@ index e4a26dc9..a0c23d3c 100644
  VKAPI_ATTR VkBool32 VKAPI_CALL
  wsi_GetPhysicalDeviceWin32PresentationSupportKHR(VkPhysicalDevice physicalDevice,
                                                   uint32_t queueFamilyIndex)
-@@ -142,6 +435,7 @@ wsi_CreateWin32SurfaceKHR(VkInstance _instance,
+@@ -142,6 +445,7 @@ wsi_CreateWin32SurfaceKHR(VkInstance _instance,
  
     surface->base.hinstance = pCreateInfo->hinstance;
     surface->base.hwnd = pCreateInfo->hwnd;
@@ -89636,7 +91170,7 @@ index e4a26dc9..a0c23d3c 100644
  
     *pSurface = VkIcdSurfaceBase_to_handle(&surface->base.base);
  
-@@ -188,9 +482,12 @@ wsi_win32_surface_get_capabilities(VkIcdSurfaceBase *surf,
+@@ -188,9 +492,12 @@ wsi_win32_surface_get_capabilities(VkIcdSurfaceBase *surf,
     if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
        /* DXGI doesn't support random presenting order (images need to
         * be presented in the order they were acquired), so we can't
@@ -89651,7 +91185,7 @@ index e4a26dc9..a0c23d3c 100644
     } else {
        caps->surfaceCapabilities.minImageCount = 1;
        /* Software callbacke, there is no real maximum */
-@@ -291,8 +588,9 @@ wsi_win32_surface_get_capabilities2(VkIcdSurfaceBase *surface,
+@@ -291,8 +598,9 @@ wsi_win32_surface_get_capabilities2(VkIcdSurfaceBase *surface,
        case VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT: {
           VkPresentTimingSurfaceCapabilitiesEXT *wait = (VkPresentTimingSurfaceCapabilitiesEXT *)ext;
  
@@ -89663,7 +91197,7 @@ index e4a26dc9..a0c23d3c 100644
           wait->presentAtAbsoluteTimeSupported = VK_FALSE;
           wait->presentAtRelativeTimeSupported = VK_FALSE;
           break;
-@@ -356,6 +654,62 @@ get_sorted_vk_formats(struct wsi_device *wsi_device, VkFormat *sorted_formats)
+@@ -356,6 +664,62 @@ get_sorted_vk_formats(struct wsi_device *wsi_device, VkFormat *sorted_formats)
     }
  }
  
@@ -89726,7 +91260,7 @@ index e4a26dc9..a0c23d3c 100644
  static VkResult
  wsi_win32_surface_get_formats(VkIcdSurfaceBase *icd_surface,
                                struct wsi_device *wsi_device,
-@@ -373,6 +727,10 @@ wsi_win32_surface_get_formats(VkIcdSurfaceBase *icd_surface,
+@@ -373,6 +737,10 @@ wsi_win32_surface_get_formats(VkIcdSurfaceBase *icd_surface,
           f->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
        }
     }
@@ -89737,7 +91271,7 @@ index e4a26dc9..a0c23d3c 100644
  
     return vk_outarray_status(&out);
  }
-@@ -396,6 +754,10 @@ wsi_win32_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
+@@ -396,6 +764,10 @@ wsi_win32_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
           f->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
        }
     }
@@ -89748,7 +91282,7 @@ index e4a26dc9..a0c23d3c 100644
  
     return vk_outarray_status(&out);
  }
-@@ -458,6 +820,393 @@ wsi_win32_surface_get_present_rectangles(VkIcdSurfaceBase *surface,
+@@ -458,6 +830,405 @@ wsi_win32_surface_get_present_rectangles(VkIcdSurfaceBase *surface,
     return vk_outarray_status(&out);
  }
  
@@ -90089,6 +91623,9 @@ index e4a26dc9..a0c23d3c 100644
 +}
 +
 +static VkResult
++wsi_win32_show_held(struct wsi_win32_swapchain *chain);
++
++static VkResult
 +wsi_dxgi_blit(struct wsi_swapchain *drv_chain, uint32_t image_index)
 +{
 +   struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *)drv_chain;
@@ -90101,6 +91638,15 @@ index e4a26dc9..a0c23d3c 100644
 +      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 +   if (!chain->dxgi)
 +      return VK_ERROR_OUT_OF_DATE_KHR;
++
++   /* The one held back has the current buffer, and Windows takes the device from
++    * who writes to another one.
++    */
++   if (chain->holds && !chain->hold_next) {
++      const VkResult result = wsi_win32_show_held(chain);
++      if (result != VK_SUCCESS)
++         return result;
++   }
 +
 +   /* The buffer the coming present shows, whichever image is shown. */
 +   ID3D12GraphicsCommandList *cmd_list =
@@ -90142,7 +91688,7 @@ index e4a26dc9..a0c23d3c 100644
  static VkResult
  wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
                            const struct wsi_image_info *info,
-@@ -466,6 +1215,14 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
+@@ -466,6 +1237,14 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
     struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *)drv_chain;
     const struct wsi_device *wsi = chain->base.wsi;
  
@@ -90157,7 +91703,7 @@ index e4a26dc9..a0c23d3c 100644
     assert(chain->base.blit.type != WSI_SWAPCHAIN_BUFFER_BLIT);
  
     struct wsi_win32_image *win32_image =
-@@ -473,21 +1230,23 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
+@@ -473,21 +1252,23 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
     uint32_t image_idx =
        ((uintptr_t)win32_image - (uintptr_t)chain->images) /
        sizeof(*win32_image);
@@ -90192,7 +91738,7 @@ index e4a26dc9..a0c23d3c 100644
  
     struct wsi_image_create_info blit_wsi = {
        VK_STRUCTURE_TYPE_WSI_IMAGE_CREATE_INFO_MESA,
-@@ -525,25 +1284,43 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
+@@ -525,25 +1306,43 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
                                   image->blit.memory, 0);
     if (result != VK_SUCCESS)
        return result;
@@ -90240,7 +91786,7 @@ index e4a26dc9..a0c23d3c 100644
  }
  
  enum wsi_swapchain_blit_type
-@@ -551,7 +1328,11 @@ wsi_dxgi_image_needs_blit(const struct wsi_device *wsi,
+@@ -551,7 +1350,11 @@ wsi_dxgi_image_needs_blit(const struct wsi_device *wsi,
                            const struct wsi_dxgi_image_params *params,
                            VkDevice device)
  {
@@ -90253,7 +91799,7 @@ index e4a26dc9..a0c23d3c 100644
        return WSI_SWAPCHAIN_IMAGE_BLIT;
     else if (params->storage_image)
        return WSI_SWAPCHAIN_IMAGE_BLIT;
-@@ -564,8 +1345,15 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
+@@ -564,8 +1367,15 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
                           const struct wsi_dxgi_image_params *params,
                           struct wsi_image_info *info)
  {
@@ -90270,7 +91816,7 @@ index e4a26dc9..a0c23d3c 100644
     if (result != VK_SUCCESS)
        return result;
  
-@@ -575,6 +1363,8 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
+@@ -575,6 +1385,8 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
        wsi_configure_image_blit_image(chain, info);
        info->select_image_memory_type = wsi_select_device_memory_type;
        info->select_blit_dst_memory_type = wsi_select_device_memory_type;
@@ -90279,7 +91825,7 @@ index e4a26dc9..a0c23d3c 100644
     }
  
     return VK_SUCCESS;
-@@ -589,8 +1379,13 @@ wsi_win32_image_init(VkDevice device_h,
+@@ -589,8 +1401,13 @@ wsi_win32_image_init(VkDevice device_h,
  {
     VkResult result = wsi_create_image(&chain->base, &chain->base.image_info,
                                        &image->base);
@@ -90294,7 +91840,7 @@ index e4a26dc9..a0c23d3c 100644
  
     VkIcdSurfaceWin32 *win32_surface = (VkIcdSurfaceWin32 *)create_info->surface;
     chain->wnd = win32_surface->hwnd;
-@@ -599,7 +1394,8 @@ wsi_win32_image_init(VkDevice device_h,
+@@ -599,7 +1416,8 @@ wsi_win32_image_init(VkDevice device_h,
     if (chain->dxgi)
        return VK_SUCCESS;
  
@@ -90304,7 +91850,7 @@ index e4a26dc9..a0c23d3c 100644
     image->sw.dc = CreateCompatibleDC(chain->chain_dc);
     HBITMAP bmp = NULL;
  
-@@ -625,6 +1421,9 @@ wsi_win32_image_init(VkDevice device_h,
+@@ -625,6 +1443,9 @@ wsi_win32_image_init(VkDevice device_h,
     return VK_SUCCESS;
  }
  
@@ -90314,7 +91860,7 @@ index e4a26dc9..a0c23d3c 100644
  static void
  wsi_win32_image_finish(struct wsi_win32_swapchain *chain,
                         const VkAllocationCallbacks *allocator,
-@@ -638,6 +1437,8 @@ wsi_win32_image_finish(struct wsi_win32_swapchain *chain,
+@@ -638,6 +1459,8 @@ wsi_win32_image_finish(struct wsi_win32_swapchain *chain,
     if(image->sw.bmp)
        DeleteObject(image->sw.bmp);
     wsi_destroy_image(&chain->base, &image->base);
@@ -90323,7 +91869,7 @@ index e4a26dc9..a0c23d3c 100644
  }
  
  static VkResult
-@@ -647,17 +1448,48 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
+@@ -647,17 +1470,48 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
     struct wsi_win32_swapchain *chain =
        (struct wsi_win32_swapchain *) drv_chain;
  
@@ -90373,7 +91919,7 @@ index e4a26dc9..a0c23d3c 100644
     wsi_swapchain_finish(&chain->base);
  
     u_cnd_monotonic_destroy(&chain->acquire_cond);
-@@ -681,15 +1513,10 @@ static void
+@@ -681,15 +1535,10 @@ static void
  wsi_win32_set_image_idle(struct wsi_win32_swapchain *chain,
                           struct wsi_win32_image *image)
  {
@@ -90392,7 +91938,7 @@ index e4a26dc9..a0c23d3c 100644
  }
  
  static VkResult
-@@ -764,6 +1591,89 @@ wsi_win32_acquire_idle_cpu_image(struct wsi_win32_swapchain *chain,
+@@ -764,6 +1613,89 @@ wsi_win32_acquire_idle_cpu_image(struct wsi_win32_swapchain *chain,
     return result;
  }
  
@@ -90482,7 +92028,7 @@ index e4a26dc9..a0c23d3c 100644
  static VkResult
  wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
                               const VkAcquireNextImageInfoKHR *info,
-@@ -776,34 +1686,349 @@ wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
+@@ -776,57 +1708,356 @@ wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
     if (chain->status != VK_SUCCESS)
        return chain->status;
  
@@ -90556,14 +92102,25 @@ index e4a26dc9..a0c23d3c 100644
     return VK_SUCCESS;
  }
  
+-static VkResult
+-wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
+-                             struct wsi_win32_image *image,
+-                             const VkPresentRegionKHR *damage)
 +static uint64_t
 +wsi_win32_ticks(void)
-+{
+ {
+-   uint32_t rect_count = damage ? damage->rectangleCount : 0;
+-   STACK_ARRAY(RECT, rects, rect_count);
 +   LARGE_INTEGER now;
 +   QueryPerformanceCounter(&now);
 +   return now.QuadPart;
 +}
-+
+ 
+-   for (uint32_t r = 0; r < rect_count; r++) {
+-      rects[r].left = damage->pRectangles[r].offset.x;
+-      rects[r].top = damage->pRectangles[r].offset.y;
+-      rects[r].right = damage->pRectangles[r].offset.x + damage->pRectangles[r].extent.width;
+-      rects[r].bottom = damage->pRectangles[r].offset.y + damage->pRectangles[r].extent.height;
 +static uint64_t
 +wsi_win32_ticks_per_second(void)
 +{
@@ -90615,9 +92172,12 @@ index e4a26dc9..a0c23d3c 100644
 +   if (SUCCEEDED(got)) {
 +      got = media->GetFrameStatisticsMedia(&stats);
 +      media->Release();
-+   }
+    }
 +   modes[SUCCEEDED(got) ? MIN2((unsigned)stats.CompositionMode, 2u) : 3]++;
-+
+ 
+-   DXGI_PRESENT_PARAMETERS params = {
+-      rect_count,
+-      rects,
 +   const double second = (double)wsi_win32_ticks_per_second();
 +   const double passed = (now->SyncQPCTime.QuadPart - last.SyncQPCTime.QuadPart) / second;
 +   if (last.SyncQPCTime.QuadPart && passed < 5)
@@ -90823,40 +92383,29 @@ index e4a26dc9..a0c23d3c 100644
 +   static const char *const overlays[] = {
 +      "RTSSHooks64.dll", "amdihk64.dll", "GameOverlayRenderer64.dll", "DiscordHook64.dll",
 +      "graphics-hook64.dll", "nvspcap64.dll", "GameBarPresenceWriter.dll", "HWiNFO64.dll",
-+   };
+    };
 +   for (unsigned i = 0; i < ARRAY_SIZE(overlays); i++) {
 +      if (GetModuleHandleA(overlays[i]))
 +         fprintf(stderr, "radv/wsi: %s is loaded here\n", overlays[i]);
 +   }
 +}
-+
- static VkResult
- wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
-                              struct wsi_win32_image *image,
-+                             uint64_t present_id,
-                              const VkPresentRegionKHR *damage)
- {
-+   const uint64_t timing_serial = chain->timing_request.feedback ? chain->timing_request.serial : 0;
+ 
+-   image->state = WSI_IMAGE_QUEUED;
++static VkResult
++wsi_win32_show(struct wsi_win32_swapchain *chain,
++               struct wsi_win32_image *image,
++               uint64_t present_id,
++               uint64_t timing_serial,
++               const DXGI_PRESENT_PARAMETERS *params)
++{
 +   const uint64_t at = wsi_win32_ticks();
-+   memset(&chain->timing_request, 0, sizeof(chain->timing_request));
-+
-    uint32_t rect_count = damage ? damage->rectangleCount : 0;
-    STACK_ARRAY(RECT, rects, rect_count);
- 
-@@ -819,14 +2044,19 @@ wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
-       rects,
-    };
- 
-+   mtx_lock(&chain->acquire_mutex);
-+   image->queued = ++chain->presents;
-    image->state = WSI_IMAGE_QUEUED;
-+   mtx_unlock(&chain->acquire_mutex);
     UINT sync_interval = chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0;
 -   UINT present_flags = chain->base.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ?
 -      DXGI_PRESENT_ALLOW_TEARING : 0;
 +   UINT present_flags = chain->tears ? DXGI_PRESENT_ALLOW_TEARING : 0;
  
-    HRESULT hres = chain->dxgi->Present1(sync_interval, present_flags, &params);
+-   HRESULT hres = chain->dxgi->Present1(sync_interval, present_flags, &params);
++   HRESULT hres = chain->dxgi->Present1(sync_interval, present_flags, params);
 +   if (FAILED(hres))
 +      wsi_win32_tell_failed_present(chain, hres);
     switch (hres) {
@@ -90866,7 +92415,7 @@ index e4a26dc9..a0c23d3c 100644
     case E_OUTOFMEMORY: return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     default:
        if (FAILED(hres))
-@@ -834,12 +2064,14 @@ wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
+@@ -834,17 +2065,107 @@ wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
        break;
     }
  
@@ -90877,12 +92426,106 @@ index e4a26dc9..a0c23d3c 100644
        chain->surface->current_swapchain = chain;
     }
  
+-   /* Mark the other image idle */
 +   wsi_win32_follow(chain, image, present_id, timing_serial, at);
 +
-    /* Mark the other image idle */
     chain->status = VK_SUCCESS;
     return VK_SUCCESS;
-@@ -857,8 +2089,10 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
+ }
+ 
++/* Shows the present held back. */
++static VkResult
++wsi_win32_show_held(struct wsi_win32_swapchain *chain)
++{
++   const auto held = chain->held;
++   if (!chain->holds)
++      return VK_SUCCESS;
++   chain->holds = false;
++   if (!chain->dxgi)
++      return VK_ERROR_OUT_OF_DATE_KHR;
++   const DXGI_PRESENT_PARAMETERS whole = {};
++   return wsi_win32_show(chain, held.image, held.present_id, held.timing_serial, &whole);
++}
++
++/* The next present of this swapchain is copied at once and shown by
++ * wsi_win32_show_held_present(): a present whose time comes then has nothing
++ * left to wait for, where its copy would wait for the card's other work.  One
++ * at a time: only the current buffer may be written.  False, and the next
++ * present is an ordinary one, where that buffer may still be on the screen.  Presents and these
++ * two are called by one thread at a time.
++ */
++extern "C" bool
++wsi_win32_hold_present(VkSwapchainKHR _swapchain)
++{
++   VK_FROM_HANDLE(wsi_swapchain, base, _swapchain);
++   struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *)base;
++
++   chain->hold_next = false;
++   if (!chain->dxgi || chain->holds || chain->base.wsi->blit != wsi_dxgi_blit ||
++       chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT)
++      return false;
++
++   uint32_t on_their_way = 0;
++   if (chain->shown.active) {
++      mtx_lock(&chain->shown.lock);
++      on_their_way = chain->shown.queued;
++      mtx_unlock(&chain->shown.lock);
++   }
++   chain->hold_next = on_their_way + 3 <= chain->buffer_count;
++   return chain->hold_next;
++}
++
++extern "C" VkResult
++wsi_win32_show_held_present(VkSwapchainKHR _swapchain)
++{
++   VK_FROM_HANDLE(wsi_swapchain, base, _swapchain);
++   return wsi_win32_show_held((struct wsi_win32_swapchain *)base);
++}
++
++static VkResult
++wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
++                             struct wsi_win32_image *image,
++                             uint64_t present_id,
++                             const VkPresentRegionKHR *damage)
++{
++   const uint64_t timing_serial = chain->timing_request.feedback ? chain->timing_request.serial : 0;
++   memset(&chain->timing_request, 0, sizeof(chain->timing_request));
++
++   mtx_lock(&chain->acquire_mutex);
++   image->queued = ++chain->presents;
++   image->state = WSI_IMAGE_QUEUED;
++   mtx_unlock(&chain->acquire_mutex);
++
++   if (chain->hold_next) {
++      chain->hold_next = false;
++      chain->held = {image, present_id, timing_serial};
++      chain->holds = true;
++      return VK_SUCCESS;
++   }
++
++   uint32_t rect_count = damage ? damage->rectangleCount : 0;
++   STACK_ARRAY(RECT, rects, rect_count);
++
++   for (uint32_t r = 0; r < rect_count; r++) {
++      rects[r].left = damage->pRectangles[r].offset.x;
++      rects[r].top = damage->pRectangles[r].offset.y;
++      rects[r].right = damage->pRectangles[r].offset.x + damage->pRectangles[r].extent.width;
++      rects[r].bottom = damage->pRectangles[r].offset.y + damage->pRectangles[r].extent.height;
++   }
++
++   const DXGI_PRESENT_PARAMETERS params = {
++      rect_count,
++      rects,
++   };
++   const VkResult result = wsi_win32_show(chain, image, present_id, timing_serial, &params);
++   STACK_ARRAY_FINISH(rects);
++   return result;
++}
++
+ static VkResult
+ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
+                         uint32_t image_index,
+@@ -857,8 +2178,10 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
  
     assert(image->state == WSI_IMAGE_DRAWING);
  
@@ -90894,7 +92537,7 @@ index e4a26dc9..a0c23d3c 100644
  
     char *ptr = (char *)image->base.cpu_map;
     char *dptr = (char *)image->sw.ppvBits;
-@@ -868,14 +2102,90 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
+@@ -868,14 +2191,91 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
        dptr += image->sw.bmp_row_pitch;
        ptr += image->base.row_pitches[0];
     }
@@ -90956,6 +92599,7 @@ index e4a26dc9..a0c23d3c 100644
 +      return;
 +
 +   wsi_win32_shown_finish(chain);
++   chain->holds = false;
 +   chain->status = VK_ERROR_OUT_OF_DATE_KHR;
 +
 +   struct wsi_device *wsi_device = chain->wsi->wsi;
@@ -90987,7 +92631,7 @@ index e4a26dc9..a0c23d3c 100644
  static VkResult
  wsi_win32_surface_create_swapchain_dxgi(
     wsi_win32_surface *surface,
-@@ -904,10 +2214,17 @@ wsi_win32_surface_create_swapchain_dxgi(
+@@ -904,10 +2304,17 @@ wsi_win32_surface_create_swapchain_dxgi(
        break;
     }
  
@@ -91006,7 +92650,7 @@ index e4a26dc9..a0c23d3c 100644
        create_info->imageArrayLayers > 1,  // Stereo
        { 1 },                              // SampleDesc
        0,                                  // Usage (filled in below)
-@@ -915,10 +2232,21 @@ wsi_win32_surface_create_swapchain_dxgi(
+@@ -915,10 +2322,21 @@ wsi_win32_surface_create_swapchain_dxgi(
        DXGI_SCALING_STRETCH,
        DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
        alpha_mode,
@@ -91030,7 +92674,7 @@ index e4a26dc9..a0c23d3c 100644
     const VkImageUsageFlags2KHR image_usage = vk_swapchain_usage_flags(create_info);
  
     if (image_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
-@@ -927,18 +2255,59 @@ wsi_win32_surface_create_swapchain_dxgi(
+@@ -927,18 +2345,59 @@ wsi_win32_surface_create_swapchain_dxgi(
     if (image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
        desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
  
@@ -91095,7 +92739,7 @@ index e4a26dc9..a0c23d3c 100644
        if (FAILED(wsi->dxgi.dcomp->CreateVisual(&surface->visual)) ||
            FAILED(surface->target->SetRoot(surface->visual)) ||
            FAILED(surface->visual->SetContent(chain->dxgi)) ||
-@@ -947,6 +2316,82 @@ wsi_win32_surface_create_swapchain_dxgi(
+@@ -947,6 +2406,82 @@ wsi_win32_surface_create_swapchain_dxgi(
  
        surface->current_swapchain = chain;
     }
@@ -91178,7 +92822,7 @@ index e4a26dc9..a0c23d3c 100644
     return VK_SUCCESS;
  }
  
-@@ -999,15 +2444,34 @@ wsi_win32_surface_create_swapchain(
+@@ -999,15 +2534,34 @@ wsi_win32_surface_create_swapchain(
        { WSI_IMAGE_TYPE_CPU },
     };
  
@@ -91217,7 +92861,7 @@ index e4a26dc9..a0c23d3c 100644
     if (result != VK_SUCCESS) {
        u_cnd_monotonic_destroy(&chain->acquire_cond);
        mtx_destroy(&chain->acquire_mutex);
-@@ -1020,6 +2484,11 @@ wsi_win32_surface_create_swapchain(
+@@ -1020,6 +2574,11 @@ wsi_win32_surface_create_swapchain(
     chain->base.acquire_next_image = wsi_win32_acquire_next_image;
     chain->base.release_images = wsi_win32_release_images;
     chain->base.queue_present = wsi_win32_queue_present;
@@ -91229,7 +92873,7 @@ index e4a26dc9..a0c23d3c 100644
     chain->base.present_mode = wsi_swapchain_get_present_mode(wsi_device, create_info);
     chain->extent = create_info->imageExtent;
  
-@@ -1027,6 +2496,8 @@ wsi_win32_surface_create_swapchain(
+@@ -1027,6 +2586,8 @@ wsi_win32_surface_create_swapchain(
     chain->status = VK_SUCCESS;
  
     chain->surface = surface;
@@ -91238,7 +92882,7 @@ index e4a26dc9..a0c23d3c 100644
  
     if (image_params->image_type == WSI_IMAGE_TYPE_DXGI) {
        result = wsi_win32_surface_create_swapchain_dxgi(surface, device, wsi, create_info, chain);
-@@ -1040,10 +2511,11 @@ wsi_win32_surface_create_swapchain(
+@@ -1040,10 +2601,11 @@ wsi_win32_surface_create_swapchain(
                                      &chain->images[image]);
        if (result != VK_SUCCESS)
           goto fail;
@@ -91252,7 +92896,7 @@ index e4a26dc9..a0c23d3c 100644
     *swapchain_out = &chain->base;
  
     return VK_SUCCESS;
-@@ -1131,22 +2603,23 @@ wsi_win32_init_wsi(struct wsi_device *wsi_device,
+@@ -1131,22 +2693,23 @@ wsi_win32_init_wsi(struct wsi_device *wsi_device,
     wsi->alloc = alloc;
     wsi->wsi = wsi_device;
  

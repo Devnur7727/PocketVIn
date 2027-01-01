@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use pengvin_core::gpu::{AMD, Gpu, gpus};
+use pengvin_core::gpu::{AMD, Gpu, NVIDIA, gpus};
 use serde::{Deserialize, Serialize};
 
 use super::driver::Driver;
@@ -19,6 +19,9 @@ struct Tried {
     with: String,
     /// Why it cannot be used, `None` if it runs.
     refused: Option<String>,
+    /// Which of several entries of the same card runs (`pengvin_core::gpu::entry`).
+    #[serde(default)]
+    entry: usize,
 }
 
 fn record(settings: &Settings) -> PathBuf {
@@ -35,17 +38,44 @@ fn with(icd: &Path, cards: &[Gpu]) -> Option<String> {
     Some(format!("{library} {} {release:x}", cards.join(",")))
 }
 
+/// The entry of the card the last check saw running.
+pub(super) fn entry(settings: &Settings) -> usize {
+    let kept = std::fs::read_to_string(record(settings)).ok();
+    kept.and_then(|text| serde_json::from_str::<Tried>(&text).ok()).map_or(0, |tried| tried.entry)
+}
+
+/// How often Windows lists the card the title would run on.
+fn entries(settings: &Settings, cards: &[Gpu]) -> usize {
+    let maker = maker(settings, cards);
+    let same = |card: &Gpu| cards.iter().filter(|other| (other.vendor, &other.device) == (card.vendor, &card.device)).count();
+    cards.iter().filter(|card| Some(card.vendor) == maker).map(same).max().unwrap_or(1)
+}
+
 fn tried(settings: &Settings, cards: &[Gpu]) -> Option<Tried> {
     let now = with(&settings.paths.radv_icd(), cards)?;
     let text = std::fs::read_to_string(record(settings)).ok()?;
     serde_json::from_str::<Tried>(&text).ok().filter(|tried| tried.with == now)
 }
 
-fn amd(settings: &Settings, cards: &[Gpu]) -> bool {
+/// The maker of the card the title would run on.
+fn maker(settings: &Settings, cards: &[Gpu]) -> Option<u32> {
     match settings.driver.gpu {
-        Some(card) => card.vendor == AMD,
-        None => cards.iter().max_by_key(|gpu| gpu.memory).is_some_and(|gpu| gpu.vendor == AMD),
+        Some(card) => Some(card.vendor),
+        None => cards.iter().max_by_key(|gpu| gpu.memory).map(|gpu| gpu.vendor),
     }
+}
+
+fn amd(settings: &Settings, cards: &[Gpu]) -> bool {
+    maker(settings, cards) == Some(AMD)
+}
+
+/// Why the title does not start on this card, whatever driver is asked for: NVIDIA's are not supported on Windows.
+fn unsupported(maker: Option<u32>, cards: &[Gpu]) -> Option<&'static str> {
+    (maker == Some(NVIDIA)).then(|| if cards.iter().any(|gpu| gpu.vendor == AMD) {
+        "WingVIn doesn't support NVIDIA cards. Choose your AMD card under Graphics Card in the settings."
+    } else {
+        "WingVIn doesn't support NVIDIA cards. It needs an AMD Radeon RX 6000 series card or newer."
+    })
 }
 
 /// `Ok`: PengVIn's driver; `Err`: why it is the card's own. An AMD card never gets AMD's own: the title is slow and broken
@@ -57,6 +87,10 @@ pub(super) fn ours(settings: &Settings, cards: &[Gpu]) -> Result<(), String> {
 /// Before a launch: tries the driver if this pair has not been seen to run yet. `Err` is what the player is told.
 pub(crate) fn make_sure(settings: &Settings) -> Result<(), String> {
     let cards = gpus();
+    if let Some(why) = unsupported(maker(settings, &cards), &cards) {
+        tracing::error!("the chosen card is an NVIDIA one: the title is not started");
+        return Err(why.to_owned());
+    }
     // Asked for by name it is used without a try.
     if !amd(settings, &cards) || matches!(settings.driver.vulkan, Vulkan::Radv | Vulkan::Manifest { .. })
         || !settings.paths.radv_icd().is_file() || tried(settings, &cards).is_some_and(|tried| tried.refused.is_none())
@@ -65,7 +99,9 @@ pub(crate) fn make_sure(settings: &Settings) -> Result<(), String> {
     }
     let Some(with) = with(&settings.paths.radv_icd(), &cards) else { return Ok(()) };
     let start = Instant::now();
-    if let Err(why) = attempt(settings) {
+    let entries = entries(settings, &cards);
+    let found = first_that_runs(entries, |entry| attempt(settings, entry), || std::thread::sleep(AGAIN));
+    if let Err(why) = &found {
         tracing::error!(%why, "PengVIn's driver does not run here: the title is not started");
         // No session has begun, so there is no log yet: this one is what a report needs.
         let file = settings.paths.logs.join("driver-check.txt");
@@ -74,8 +110,9 @@ pub(crate) fn make_sure(settings: &Settings) -> Result<(), String> {
         let _ = std::fs::write(&file, format!("{}\n{release}\n{with}\n{why}\n", super::pc_windows::windows()));
         return Err(pengvin_gpu::vk::own_driver::not_started().to_owned());
     }
-    tracing::info!(ms = start.elapsed().as_millis() as u64, "PengVIn's driver runs on this card");
-    let text = serde_json::to_string(&Tried { with, refused: None }).expect("plain strings");
+    let entry = found.unwrap_or(0);
+    tracing::info!(ms = start.elapsed().as_millis() as u64, entry, entries, "PengVIn's driver runs on this card");
+    let text = serde_json::to_string(&Tried { with, refused: None, entry }).expect("plain strings");
     let file = record(settings);
     if let Err(why) = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, text)) {
         tracing::warn!(%why, "could not keep the result of the driver check");
@@ -83,7 +120,32 @@ pub(crate) fn make_sure(settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-fn attempt(settings: &Settings) -> Result<(), String> {
+const AGAIN: Duration = Duration::from_secs(4);
+
+/// Windows may list the card more than once, and answers "device lost" for an entry that cannot be used now: each is tried, and all
+/// of them once more after a moment.
+fn first_that_runs(entries: usize, attempt: impl Fn(usize) -> Result<(), String>, wait: impl Fn()) -> Result<usize, String> {
+    let mut said: Vec<String> = Vec::new();
+    for round in 0..2 {
+        for entry in 0..entries {
+            match attempt(entry) {
+                Ok(()) => return Ok(entry),
+                Err(why) if said.contains(&why) => {}
+                Err(why) => said.push(why),
+            }
+        }
+        // Another refusal is for good.
+        if round == 0 && !said.iter().any(|why| why.contains("VkResult(-4)")) {
+            break;
+        }
+        if round == 0 {
+            wait();
+        }
+    }
+    Err(said.join("\n"))
+}
+
+fn attempt(settings: &Settings, entry: usize) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const LONGEST: Duration = Duration::from_secs(60);
     let failed = |error: std::io::Error| error.to_string();
@@ -91,6 +153,7 @@ fn attempt(settings: &Settings) -> Result<(), String> {
     let mut child = Command::new(std::env::current_exe().map_err(failed)?)
         .args(["win-check", "--card"])
         .envs(Driver::radv(settings).env(settings))
+        .env(pengvin_core::gpu::ENTRY, entry.to_string())
         .env("PENGVIN_TEST_BACKGROUND", "1")
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -119,4 +182,35 @@ fn attempt(settings: &Settings) -> Result<(), String> {
     let driver: Vec<_> = said.lines().map(str::trim).filter(|line| line.contains("radv") && *line != last).collect();
     let driver = driver[driver.len().saturating_sub(12)..].join("; ");
     Err(if driver.is_empty() { format!("{last} {status}") } else { format!("{last} {status} ({driver})") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nvidia_cards_do_not_start_the_title() {
+        let card = |vendor, memory| Gpu { vendor, memory, ..gpus().into_iter().next().expect("a card to copy") };
+        let auto = Settings::default();
+        let both = [card(AMD, 1 << 30), card(NVIDIA, 8 << 30)];
+        assert!(unsupported(maker(&auto, &both), &both).is_some_and(|why| why.contains("Choose your AMD card")));
+        assert!(unsupported(maker(&auto, &both[1..]), &both[1..]).is_some_and(|why| why.contains("needs an AMD")));
+        let small_nvidia = [card(AMD, 16 << 30), card(NVIDIA, 8 << 30)];
+        assert_eq!(unsupported(maker(&auto, &small_nvidia), &small_nvidia), None);
+        assert_eq!(unsupported(None, &[]), None);
+    }
+
+    #[test]
+    fn a_card_listed_twice_runs_by_the_entry_that_starts() {
+        let lost = || Err("vkCreateDevice failed with VkResult(-4)".to_owned());
+        let waits = std::cell::Cell::new(0);
+        let wait = || waits.set(waits.get() + 1);
+        assert_eq!(first_that_runs(2, |entry| if entry == 0 { lost() } else { Ok(()) }, wait), Ok(1));
+        assert_eq!(waits.get(), 0);
+        assert_eq!(first_that_runs(1, |_| if waits.get() == 0 { lost() } else { Ok(()) }, wait), Ok(0));
+        assert!(first_that_runs(2, |_| lost(), wait).is_err_and(|why| why.lines().count() == 1));
+        assert_eq!(waits.get(), 2);
+        assert!(first_that_runs(1, |_| Err("no answer in a minute".to_owned()), wait).is_err());
+        assert_eq!(waits.get(), 2);
+    }
 }

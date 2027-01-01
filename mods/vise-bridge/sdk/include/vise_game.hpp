@@ -1,12 +1,12 @@
 #pragma once
 
 /*
- * VISE High-Level C++20 Modding SDK (the title 1.0.2.1).
+ * VISE High-Level C++20 Modding SDK (VI 1.0.2.1).
  *
  * Pure portable, header-only C++20 ergonomics layered over <vise.hpp> and
  * <vise_natives.hpp> with zero <Windows.h> or third-party dependencies.
  *
- * Key 1.0.2.1 (Scarlett) ABI conventions encoded in this header:
+ * Key VI 1.0.2.1 (Scarlett) ABI conventions encoded in this header:
  *  - Entity / Ped / Vehicle handles are 16-byte vise::NativeHandle (2 u64 cells).
  *  - ENTITY::GET_ENTITY_HEADING and CAMERA::GET_GAMEPLAY_CAM_ROT return RADIANS
  *    (not degrees). Explicit *_rad() and *_deg() helpers are provided.
@@ -28,7 +28,7 @@
  *    (LOAD_SCENE_START_SPHERE + IS_LOAD_SCENE_LOADED + LOAD_SCENE_STOP, never
  *    misnamed NEW_LOAD_SCENE_STOP, plus IS_PLAYER_SWITCH_IN_PROGRESS guard).
  *  - Wave 4 verified 1.0.2.1 Vehicle physics & controls: normalized [0.0f..1.0f]
- *    engine/body/petrol-tank health & dirt scale (NOT the last title 0..1000 / 0..15),
+ *    engine/body/petrol-tank health & dirt scale (NOT V 0..1000 / 0..15),
  *    SET_VEHICLE_LIGHTS modes 1=Off / 2=On only (rejects 0 and >=3), 4-cell
  *    SET_VEHICLE_FORWARD_SPEED (+0x18 BOOL), 5-cell SET_VEHICLE_ON_GROUND_PROPERLY
  *    (Vehicle, BOOL, i32, BOOL), real CVehicleECS_C12 nitrous & multi-tank fuel
@@ -48,11 +48,11 @@
  *    MISC::SET_WIND_SPEED, and vise::game::Water (Beaufort [-1..12], global
  *    flood offset, calmed wave scaler > 0, packed 16B Vec3 water height probes).
  *  - Wave 7 verified 1.0.2.1 Ped Config Flags, Combat Attributes & Ragdoll:
- *    1,116-entry ePedScriptConfigFlags (0..1115, completely renumbered vs the last title;
+ *    1,116-entry ePedScriptConfigFlags (0..1115, completely renumbered vs V;
  *    PCF_DisableExitThroughWindscreen = 6 inverted seatbelt, PCF_NoCriticalHits
  *    = 209 replacing removed SET_PED_SUFFERS_CRITICAL_HITS, PCF_DrownsInWater =
  *    211, PCF_InfiniteStamina = 540, PCF_DisablePlayerLockon = 724), 3-cell
- *    GET_PED_CONFIG_FLAG (the last title's 3rd arg removed), 163-entry eCombatAttributes
+ *    GET_PED_CONFIG_FLAG (3rd V arg removed), 163-entry eCombatAttributes
  *    (0..162, kUseInfiniteClips = 107 / 0x6B), and SET_PED_CAN_RAGDOLL +
  *    SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT (inverted CPedECS_C40 flag 194).
  *  - Wave 8 verified 1.0.2.1 Ped Spawning, Groups, Relationships & Population:
@@ -151,7 +151,7 @@ inline constexpr int32_t kMaxWantedLevel = 6;
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-/* Converts the title 1.0.2.1 Euler camera/entity angles (in radians) to a unit forward vector. */
+/* Converts VI 1.0.2.1 Euler camera/entity angles (in radians) to a unit forward vector. */
 [[nodiscard]] inline vise::Vec3 rot_rad_to_forward(vise::Vec3 rot_rad) noexcept
 {
     const float cos_x = std::cos(rot_rad.x);
@@ -175,7 +175,7 @@ inline constexpr bool kAlwaysFalse = false;
     return u;
 }
 
-/* Matches the title 1.0.2.1 CModelInfo lowercase table (A-Z -> a-z and '\\' -> '/'). */
+/* Matches VI 1.0.2.1 CModelInfo lowercase table (A-Z -> a-z and '\\' -> '/'). */
 [[nodiscard]] constexpr uint8_t model_lower(char c) noexcept
 {
     if (c == '\\')
@@ -243,7 +243,7 @@ inline constexpr bool kAlwaysFalse = false;
 }
 
 /* Case-insensitive ASCII 64-bit MurmurHash3_x64_128 (seed 0, low 64 bits), matching
- * 1.0.2.1 CModelInfo::GetBaseModelInfoFromHashKey for vehicles/peds/objects. */
+ * VI 1.0.2.1 CModelInfo::GetBaseModelInfoFromHashKey for vehicles/peds/objects. */
 [[nodiscard]] constexpr uint64_t model_hash64(std::string_view text) noexcept
 {
     constexpr uint64_t c1 = 0x87c37b91114253d5ULL;
@@ -471,7 +471,7 @@ private:
     vise::Host host_{nullptr};
 };
 
-/* Ergonomic wrapper around a 16-byte 1.0.2.1 entity handle. */
+/* Ergonomic wrapper around a 16-byte VI 1.0.2.1 entity handle. */
 class Entity {
 public:
     Entity() noexcept = default;
@@ -529,7 +529,7 @@ public:
         return teleport(pos, std::isfinite(current) ? current : 0.0f);
     }
 
-    /* 1.0.2.1 ENTITY::GET_ENTITY_HEADING returns radians. */
+    /* VI 1.0.2.1 ENTITY::GET_ENTITY_HEADING returns radians. */
     [[nodiscard]] float heading_rad() const noexcept
     {
         if (!valid())
@@ -589,7 +589,7 @@ public:
                                      handle_, relative);
     }
 
-    /* 1.0.2.1 ENTITY::GET_ENTITY_VELOCITY (0x27306B56B7FA2D4E, 3 cells):
+    /* VI 1.0.2.1 ENTITY::GET_ENTITY_VELOCITY (0x27306B56B7FA2D4E, 3 cells):
      *   +0x00..+0x0F Entity (16B)
      *   +0x10        i32 bone_index (-1 for root entity velocity; 0 queries bone 0). */
     [[nodiscard]] vise::Vec3 get_velocity(int32_t bone_index = -1) const noexcept
@@ -628,7 +628,7 @@ public:
         return inv_.call<int32_t>(vise::natives::ENTITY::GET_ENTITY_MAX_HEALTH, handle_);
     }
 
-    /* 1.0.2.1 ENTITY::SET_ENTITY_MAX_HEALTH (0x7A68274AE9918309, 3 cells):
+    /* VI 1.0.2.1 ENTITY::SET_ENTITY_MAX_HEALTH (0x7A68274AE9918309, 3 cells):
      * Rejects negative values; NO-OP on Vehicles (entity+0x30 == 2). */
     bool set_max_health(int32_t value) const noexcept
     {
@@ -637,7 +637,7 @@ public:
         return inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_MAX_HEALTH, handle_, value);
     }
 
-    /* 1.0.2.1 ENTITY::SET_ENTITY_HEALTH (0x742054EA53D89812, 7 cells):
+    /* VI 1.0.2.1 ENTITY::SET_ENTITY_HEALTH (0x742054EA53D89812, 7 cells):
      *   +0x00..+0x0F Entity (16B)
      *   +0x10        i32 health (>= 0)
      *   +0x18..+0x27 Entity instigator (16B; {0, 0} if none)
@@ -688,7 +688,7 @@ public:
         return inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_HAS_GRAVITY, handle_, enabled);
     }
 
-    /* 1.0.2.1 ENTITY::FREEZE_ENTITY_POSITION (0x294E68AB82610485, 3 cells):
+    /* VI 1.0.2.1 ENTITY::FREEZE_ENTITY_POSITION (0x294E68AB82610485, 3 cells):
      *   +0x00..+0x0F Entity (16B), +0x10 BOOL frozen. */
     bool freeze_entity_position(bool frozen) const noexcept
     {
@@ -705,7 +705,7 @@ public:
 
     bool set_frozen(bool frozen) const noexcept { return freeze_entity_position(frozen); }
 
-    /* 1.0.2.1 ENTITY::SET_ENTITY_COLLISION (0xF6BAC47309907DF6, 5 cells):
+    /* VI 1.0.2.1 ENTITY::SET_ENTITY_COLLISION (0xF6BAC47309907DF6, 5 cells):
      *   +0x00..+0x0F Entity (16B)
      *   +0x10        BOOL toggle (true = collision enabled, false = disabled)
      *   +0x18        BOOL keep_physics
@@ -741,8 +741,8 @@ public:
                                 handle_, enabled, keep_physics);
     }
 
-    /* 1.0.2.1 ENTITY::IS_ENTITY_DEAD (0x18AFB44582A4E077, 2 cells -> BOOL):
-     *   +0x00..+0x0F Entity (16B). Note: the last title's 2nd BOOL arg was removed in 1.0.2.1. */
+    /* VI 1.0.2.1 ENTITY::IS_ENTITY_DEAD (0x18AFB44582A4E077, 2 cells -> BOOL):
+     *   +0x00..+0x0F Entity (16B). Note: V's 2nd BOOL arg was removed in 1.0.2.1. */
     [[nodiscard]] bool is_entity_dead() const noexcept
     {
         if (!valid())
@@ -756,7 +756,7 @@ public:
         return Entity(inv, entity).is_entity_dead();
     }
 
-    /* Safely invokes the title 1.0.2.1 ENTITY::DELETE_ENTITY (0x42E65B68B32C7387, 1 cell)
+    /* Safely invokes VI 1.0.2.1 ENTITY::DELETE_ENTITY (0x42E65B68B32C7387, 1 cell)
      * with a 16-byte aligned NativeHandle buffer (matching `vmovups xmmword ptr [rsi], xmm0`
      * @ 0x05ABEED7 which zeroes all 16 bytes) and writes the zeroed handle back to `entity`.
      * Set `claim_mission_entity = true` to first claim script ownership via
@@ -805,7 +805,7 @@ protected:
  *
  * CRITICAL 1.0.2.1 VEHICLE ABI & SCALE NOTES (game_scarlett_master.exe):
  *  - Engine, body, and petrol-tank health use a NORMALIZED [0.0f..1.0f] scale
- *    (damage = 1.0f - health on GlobalECS_G15), NOT the last title's 0..1000.0f!
+ *    (damage = 1.0f - health on GlobalECS_G15), NOT V's 0..1000.0f!
  *  - SET_VEHICLE_DIRT_LEVEL uses a NORMALIZED [0.0f..1.0f] scale (NOT 0..15.0f;
  *    values < 0.0f or > 1.0f are silently rejected by 0x05E8B700).
  *  - SET_VEHICLE_LIGHTS ONLY accepts mode 1 (Off) and 2 (On); 0 and >= 3 are
@@ -874,8 +874,8 @@ public:
         return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_FIXED, handle_);
     }
 
-    /* 1.0.2.1 VEHICLE::SET_VEHICLE_DIRT_LEVEL (0x116EA2F58A73CB9F, 3 cells):
-     * Uses normalized [0.0f..1.0f] dirt scale (NOT the last title's 0..15.0f; values outside
+    /* VI 1.0.2.1 VEHICLE::SET_VEHICLE_DIRT_LEVEL (0x116EA2F58A73CB9F, 3 cells):
+     * Uses normalized [0.0f..1.0f] dirt scale (NOT V's 0..15.0f; values outside
      * [0.0f, 1.0f] are silently discarded by 0x05E8B700). Clamped to [0.0f, 1.0f]. */
     bool set_dirt_level(float level) const noexcept
     {
@@ -917,9 +917,9 @@ public:
                                 handle_, tyre_index);
     }
 
-    /* 1.0.2.1 VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY (0xFE1F80AD8D9CCCDA, 5 cells):
+    /* VI 1.0.2.1 VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY (0xFE1F80AD8D9CCCDA, 5 cells):
      *   +0x00..+0x0F Vehicle (16B)
-     *   +0x10        BOOL p1 (replaces the last title's float p1=5.0f!)
+     *   +0x10        BOOL p1 (replaces V's float p1=5.0f!)
      *   +0x18        i32 p2 (placement flags/mode)
      *   +0x20        BOOL p3 */
     bool set_on_ground_properly(bool p1 = true, int32_t p2 = 0, bool p3 = false) const noexcept
@@ -943,7 +943,7 @@ public:
         return inv_.call<bool>(vise::natives::VEHICLE::IS_VEHICLE_ON_ALL_WHEELS, handle_);
     }
 
-    /* 1.0.2.1 VEHICLE::SET_VEHICLE_FORWARD_SPEED (0x60ED09180606D50B, 4 cells):
+    /* VI 1.0.2.1 VEHICLE::SET_VEHICLE_FORWARD_SPEED (0x60ED09180606D50B, 4 cells):
      *   +0x00..+0x0F Vehicle (16B)
      *   +0x10        f32 speed_mps
      *   +0x18        BOOL p2 (new mandatory 3rd cell in 1.0.2.1!) */
@@ -970,9 +970,9 @@ public:
                                 handle_, on, instantly, disable_auto_start);
     }
 
-    /* 1.0.2.1 VEHICLE::SET_VEHICLE_ENGINE_HEALTH (0x74B9AB107423A466, 3 cells):
+    /* VI 1.0.2.1 VEHICLE::SET_VEHICLE_ENGINE_HEALTH (0x74B9AB107423A466, 3 cells):
      * Uses NORMALIZED [0.0f..1.0f] health scale (computes damage = 1.0f - health on
-     * GlobalECS_G15 part group 0xC647B0E0), NOT the last title's -4000..1000.0f! Clamped [0.0f, 1.0f]. */
+     * GlobalECS_G15 part group 0xC647B0E0), NOT V's -4000..1000.0f! Clamped [0.0f, 1.0f]. */
     bool set_engine_health(float normalized_health) const noexcept
     {
         if (!valid() || !std::isfinite(normalized_health))
@@ -996,9 +996,9 @@ public:
         return inv_.call<float>(vise::natives::VEHICLE::GET_VEHICLE_ENGINE_HEALTH, handle_);
     }
 
-    /* 1.0.2.1 VEHICLE::SET_VEHICLE_BODY_HEALTH (0x0D73985FAA33551B, 3 cells):
+    /* VI 1.0.2.1 VEHICLE::SET_VEHICLE_BODY_HEALTH (0x0D73985FAA33551B, 3 cells):
      * Uses NORMALIZED [0.0f..1.0f] health scale (damage = 1.0f - health on GlobalECS_G15
-     * part group 0x7570E9F7), NOT the last title's 0..1000.0f! Clamped [0.0f, 1.0f]. */
+     * part group 0x7570E9F7), NOT V's 0..1000.0f! Clamped [0.0f, 1.0f]. */
     bool set_body_health(float normalized_health) const noexcept
     {
         if (!valid() || !std::isfinite(normalized_health))
@@ -1022,9 +1022,9 @@ public:
         return inv_.call<float>(vise::natives::VEHICLE::GET_VEHICLE_BODY_HEALTH, handle_);
     }
 
-    /* 1.0.2.1 VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH (0x1C4136B3954D6E71, 3 cells):
+    /* VI 1.0.2.1 VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH (0x1C4136B3954D6E71, 3 cells):
      * Uses NORMALIZED [0.0f..1.0f] health scale (damage = 1.0f - health on GlobalECS_G15
-     * part group 0x1A5B72CC), NOT the last title's 0..1000.0f! Clamped [0.0f, 1.0f]. */
+     * part group 0x1A5B72CC), NOT V's 0..1000.0f! Clamped [0.0f, 1.0f]. */
     bool set_petrol_tank_health(float normalized_health) const noexcept
     {
         if (!valid() || !std::isfinite(normalized_health))
@@ -1048,7 +1048,7 @@ public:
         return inv_.call<float>(vise::natives::VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH, handle_);
     }
 
-    /* 1.0.2.1 VEHICLE::SET_VEHICLE_LIGHTS (0x6AD351829D60F5F1, 3 cells):
+    /* VI 1.0.2.1 VEHICLE::SET_VEHICLE_LIGHTS (0x6AD351829D60F5F1, 3 cells):
      * ONLY accepts mode = 1 (kLightsOff) or mode = 2 (kLightsOn); rejects 0 and >= 3
      * (0x058E0259 ignores 0 and exits on >= 3). Use set_all_lights_on() for forced all-on. */
     bool set_lights(int32_t mode) const noexcept
@@ -1083,7 +1083,7 @@ public:
         return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_FULLBEAM, handle_, on);
     }
 
-    /* 1.0.2.1 VEHICLE::SET_VEHICLE_DOORS_LOCKED (0xF8A2AA2669087595, 3 cells):
+    /* VI 1.0.2.1 VEHICLE::SET_VEHICLE_DOORS_LOCKED (0xF8A2AA2669087595, 3 cells):
      * Expanded range 0..20 (0x00..0x14; 0=None, 1=Unlocked, 2..20=Locked variants,
      * 11=Partially). Rejects values outside [0, kMaxDoorLockStatus]. */
     bool set_doors_locked(int32_t lock_state) const noexcept
@@ -1141,7 +1141,7 @@ public:
         return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_GRAVITY, handle_, enabled);
     }
 
-    /* 1.0.2.1 MODIFY_VEHICLE_TOP_SPEED clamps percentage delta to [-99.0f, +100.0f]. */
+    /* VI 1.0.2.1 MODIFY_VEHICLE_TOP_SPEED clamps percentage delta to [-99.0f, +100.0f]. */
     bool modify_top_speed(float pct_delta) const noexcept
     {
         if (!valid() || !std::isfinite(pct_delta))
@@ -1249,7 +1249,7 @@ public:
         return set_min_petrol_level_fraction(enabled ? 1.0f : 0.0f);
     }
 
-    /* 1.0.2.1 hash-addressed Mod Shop APIs (CVehicleModComponent).
+    /* VI 1.0.2.1 hash-addressed Mod Shop APIs (CVehicleModComponent).
      * _ADD_MOD_ITEM_TO_VEHICLE takes 4 cells: Vehicle(16B), u32 modItemHash, BOOL p2 (0). */
     bool add_mod_item(uint32_t mod_hash, bool p2 = false) const noexcept
     {
@@ -1343,11 +1343,11 @@ public:
     }
 };
 
-/* Binary-verified 1.0.2.1 ePedScriptConfigFlags (0x8FBDF0C8 @ .data:0x06DD5BB0,
+/* Binary-verified VI 1.0.2.1 ePedScriptConfigFlags (0x8FBDF0C8 @ .data:0x06DD5BB0,
  * 1,116 entries 0..1115 / 0x45B) used by PED::SET_PED_CONFIG_FLAG / GET_PED_CONFIG_FLAG.
  *
  * CRITICAL 1.0.2.1 RENUMBERING NOTE:
- *  - NEVER pass the last title's ped config flag IDs! High-value flags were renumbered and in some
+ *  - NEVER pass V ped config flag IDs! High-value flags were renumbered and in some
  *    cases inverted (e.g. kDisableExitThroughWindscreen = 6 where true enables seatbelt).
  *  - PED::SET_PED_RESET_FLAG, PED::GET_PED_RESET_FLAG, PED::SET_PED_SUFFERS_CRITICAL_HITS,
  *    and PED::SET_PED_TO_RAGDOLL are REMOVED in 1.0.2.1. */
@@ -1358,8 +1358,8 @@ struct PedConfigFlag {
 
     static constexpr int32_t kDisableExitThroughWindscreen       = 6;   /* 0x006 PCF_DisableExitThroughWindscreen (0xC65DF32A): true = seatbelt ON */
     static constexpr int32_t kKeepRelationshipGroupAfterCleanUp  = 31;  /* 0x01F PCF_KeepRelationshipGroupAfterCleanUp (0x96C9C30F) */
-    static constexpr int32_t kPreventAutoShuffleToDriversSeat    = 51;  /* 0x033 PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in the last title) */
-    static constexpr int32_t kDisableExplosionReactions          = 59;  /* 0x03B PCF_DisableExplosionReactions (0x88B9AC1C, was 208 in the last title) */
+    static constexpr int32_t kPreventAutoShuffleToDriversSeat    = 51;  /* 0x033 PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in V) */
+    static constexpr int32_t kDisableExplosionReactions          = 59;  /* 0x03B PCF_DisableExplosionReactions (0x88B9AC1C, was 208 in V) */
     static constexpr int32_t kNoCriticalHits                     = 209; /* 0x0D1 PCF_NoCriticalHits (0xC897B948, replaces SET_PED_SUFFERS_CRITICAL_HITS) */
     static constexpr int32_t kDrownsInWater                      = 211; /* 0x0D3 PCF_DrownsInWater (0xBFDE5149, false = never drown) */
     static constexpr int32_t kNeverLeavesGroup                   = 222; /* 0x0DE PCF_NeverLeavesGroup (0xB0EEFEF6, replaces removed SET_PED_NEVER_LEAVES_GROUP) */
@@ -1372,11 +1372,11 @@ struct PedConfigFlag {
     }
 };
 
-/* Binary-verified 1.0.2.1 eAcquaintanceType (0x8F0F2387 @ .data:0x06D2FAC8,
+/* Binary-verified VI 1.0.2.1 eAcquaintanceType (0x8F0F2387 @ .data:0x06D2FAC8,
  * 6 entries 0..5).
  *
  * CRITICAL 1.0.2.1 RE-INDEXING NOTE:
- *  - 0 is ACQUAINTANCE_TYPE_PED_NONE (NOT Companion as in the last title!). Passing 0 resets
+ *  - 0 is ACQUAINTANCE_TYPE_PED_NONE (NOT Companion as in V!). Passing 0 resets
  *    the relationship (replaces removed PED::CLEAR_RELATIONSHIP_BETWEEN_GROUPS).
  *  - Use AcquaintanceType::Respect (1) for allied bodyguards / companions. */
 enum class AcquaintanceType : int32_t {
@@ -1388,7 +1388,7 @@ enum class AcquaintanceType : int32_t {
     Hate    = 5, /* 0x3DA3EF61 ACQUAINTANCE_TYPE_PED_HATE */
 };
 
-/* Binary-verified 1.0.2.1 eCombatAttributes (0x11286914 @ .data:0x06DF58F0,
+/* Binary-verified VI 1.0.2.1 eCombatAttributes (0x11286914 @ .data:0x06DF58F0,
  * 163 entries 0..162 / 0xA2) used by PED::SET_PED_COMBAT_ATTRIBUTES. */
 struct CombatAttribute {
     static constexpr int32_t kMinAttribute = 0;
@@ -1416,7 +1416,7 @@ struct CombatAttribute {
  *      PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART (0xD4074D363491668F, 5 cells)
  *      PED::_SET_PED_ARMOUR_ZONE_HEALTH        (0xC3357AF4A6E5DEC9, 4 cells)
  *      PED::_GET_PED_TOTAL_ARMOUR              (0x6FC6758E4241EB7C, 2 cells -> f32)
- *  - PED::SET_PED_CONFIG_FLAG (4 cells) / GET_PED_CONFIG_FLAG (3 cells; the last title's 3rd arg
+ *  - PED::SET_PED_CONFIG_FLAG (4 cells) / GET_PED_CONFIG_FLAG (3 cells; 3rd V arg
  *    removed!) index ePedScriptConfigFlags (0..1115) in CPedECS_C40.
  *  - PED::SET_PED_COMBAT_ATTRIBUTES (4 cells) indexes eCombatAttributes (0..162).
  */
@@ -1536,7 +1536,7 @@ public:
 
     /* Reads an ePedScriptConfigFlags bit (0..1115) from CPedECS_C40 (+0x10 OR +0x9C) via
      * PED::GET_PED_CONFIG_FLAG (0x376D4AEC811ACEE7, 3 cells: Ped(16B), i32 flagId -> BOOL;
-     * the last title's 3rd doExitIfDead arg removed in 1.0.2.1). */
+     * 3rd V doExitIfDead arg removed in 1.0.2.1). */
     [[nodiscard]] bool get_config_flag(int32_t flag_id) const noexcept
     {
         if (!valid() || !PedConfigFlag::is_valid(flag_id))
@@ -1597,7 +1597,7 @@ public:
     }
 
     /* Seatbelt toggle: sets PCF_DisableExitThroughWindscreen (flag 6; true = seatbelt ON,
-     * inverted vs the last title's flag 32 WillFlyThroughWindscreen). */
+     * inverted vs V flag 32 WillFlyThroughWindscreen). */
     bool set_seatbelt(bool enabled) const noexcept
     {
         return set_config_flag(PedConfigFlag::kDisableExitThroughWindscreen, enabled);
@@ -1813,7 +1813,7 @@ public:
     }
 };
 
-/* Binary-verified 1.0.2.1 TASK:: helpers.
+/* Binary-verified VI 1.0.2.1 TASK:: helpers.
  *
  * CRITICAL 1.0.2.1 ABI NOTES:
  *  - TASK::CLEAR_PED_TASKS_IMMEDIATELY takes 4 cells (Ped 16B, BOOL, BOOL), NOT 1 arg.
@@ -1886,7 +1886,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Ergonomic weapon & combat operations for the title 1.0.2.1 (32-bit JOAAT weapon keys).
+/* Ergonomic weapon & combat operations for VI 1.0.2.1 (32-bit JOAAT weapon keys).
  *
  * CRITICAL 1.0.2.1 WEAPON & COMBAT ABI NOTES (game_scarlett_master.exe):
  *  - Protagonist/mission inventories enforce default weapon carry limits of:
@@ -1982,7 +1982,7 @@ public:
         return inv_.call<bool>(vise::natives::WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON, ped);
     }
 
-    /* 1.0.2.1 WEAPON::_SET_PED_INFINITE_AMMO_ALL (0xB97496400434A90C, 3 cells):
+    /* VI 1.0.2.1 WEAPON::_SET_PED_INFINITE_AMMO_ALL (0xB97496400434A90C, 3 cells):
      * Writes obfuscated bool at CWeaponInventory+0x2BC/+0x2BD (all weapons). */
     bool set_infinite_ammo_all(vise::NativeHandle ped, bool enabled) const noexcept
     {
@@ -2004,7 +2004,7 @@ public:
         return inv_.call<bool>(vise::natives::WEAPON::_GET_PED_UNLIMITED_AMMO_ALL_WEAPONS, ped);
     }
 
-    /* 1.0.2.1 WEAPON::_SET_PED_INFINITE_AMMO_CLIP (0x494358BE0455E1F9, 3 cells):
+    /* VI 1.0.2.1 WEAPON::_SET_PED_INFINITE_AMMO_CLIP (0x494358BE0455E1F9, 3 cells):
      * Sets CWeaponInventory+0x2BE bit 0 AND CPedCombatComponent+0x15D4 bit 11 (0x800,
      * CombatAttribute 0x6B) for true no-reload firing. */
     bool set_infinite_ammo_clip(vise::NativeHandle ped, bool enabled) const noexcept
@@ -2027,7 +2027,7 @@ public:
         return inv_.call<bool>(vise::natives::WEAPON::_GET_PED_UNLIMITED_AMMO_CLIP, ped);
     }
 
-    /* 1.0.2.1 INVENTORY::_SET_LONGARM_CARRY_LIMIT (0x8534B36C6846E0EF, 2 cells):
+    /* VI 1.0.2.1 INVENTORY::_SET_LONGARM_CARRY_LIMIT (0x8534B36C6846E0EF, 2 cells):
      *   +0x00 i32 inventory_id (e.g. 0xC0000002 Lucia / 0xC0000003 Jason; -1 and 0 rejected)
      *   +0x08 u32 new_limit    (clamped to [1..50]; engine hard-clamps at 50 / 0x32).
      * Default protagonist/mission carry limits are 2 longarms (class 3), 2 shortarms
@@ -2126,7 +2126,7 @@ private:
 /* Ergonomic player wrapper (defaults to local single-player index 0). */
 class Player {
 public:
-    /* Binary-verified 1.0.2.1 wanted star cap (eWantedLevel: WANTED_CLEAN..WANTED_LEVEL6). */
+    /* Binary-verified VI 1.0.2.1 wanted star cap (eWantedLevel: WANTED_CLEAN..WANTED_LEVEL6). */
     static constexpr int32_t kMaxWantedLevel = 6;
 
     Player() noexcept = default;
@@ -2194,7 +2194,7 @@ public:
         return ent_ok && plr_ok;
     }
 
-    /* 1.0.2.1 PLAYER::SET_POLICE_IGNORE_PLAYER (0x3CDC5451252F7504, 3 cells)
+    /* VI 1.0.2.1 PLAYER::SET_POLICE_IGNORE_PLAYER (0x3CDC5451252F7504, 3 cells)
      * takes a 16-byte Ped NativeHandle (NOT a 32-bit Player index). */
     bool set_police_ignore(bool enabled) const noexcept
     {
@@ -2204,7 +2204,7 @@ public:
         return inv_.invoke_void(vise::natives::PLAYER::SET_POLICE_IGNORE_PLAYER, h, enabled);
     }
 
-    /* 1.0.2.1 PLAYER::SET_EVERYONE_IGNORE_PLAYER (0x76DA47ADCB9CF589, 3 cells)
+    /* VI 1.0.2.1 PLAYER::SET_EVERYONE_IGNORE_PLAYER (0x76DA47ADCB9CF589, 3 cells)
      * takes a 16-byte Ped NativeHandle (NOT a 32-bit Player index). */
     bool set_everyone_ignore(bool enabled) const noexcept
     {
@@ -2214,7 +2214,7 @@ public:
         return inv_.invoke_void(vise::natives::PLAYER::SET_EVERYONE_IGNORE_PLAYER, h, enabled);
     }
 
-    /* 1.0.2.1 PLAYER::GET_PLAYER_WANTED_LEVEL (0xF6740262543ACD06, 2 cells)
+    /* VI 1.0.2.1 PLAYER::GET_PLAYER_WANTED_LEVEL (0xF6740262543ACD06, 2 cells)
      * takes a 16-byte Ped NativeHandle and returns 0..kMaxWantedLevel (0..6). */
     [[nodiscard]] int32_t get_wanted_level() const noexcept
     {
@@ -2226,7 +2226,7 @@ public:
 
     [[nodiscard]] int32_t wanted_level() const noexcept { return get_wanted_level(); }
 
-    /* 1.0.2.1 PLAYER::SET_PLAYER_WANTED_LEVEL (0x88C97E5E37D82C5F, 3 cells)
+    /* VI 1.0.2.1 PLAYER::SET_PLAYER_WANTED_LEVEL (0x88C97E5E37D82C5F, 3 cells)
      * takes a 16-byte Ped NativeHandle, applies immediately (replaces removed
      * SET_PLAYER_WANTED_LEVEL_NOW), and clamps to [0, kMaxWantedLevel] (0..6). */
     bool set_wanted_level(int32_t level) const noexcept
@@ -2246,7 +2246,7 @@ public:
         return inv_.call<bool>(vise::natives::PLAYER::IS_PLAYER_WANTED_LEVEL_GREATER, h, level);
     }
 
-    /* 1.0.2.1 PLAYER::CLEAR_PLAYER_WANTED_LEVEL (0x6D738559B1B46693, 2 cells)
+    /* VI 1.0.2.1 PLAYER::CLEAR_PLAYER_WANTED_LEVEL (0x6D738559B1B46693, 2 cells)
      * takes a 16-byte Ped NativeHandle (NOT a 32-bit Player index). */
     bool clear_wanted_level() const noexcept
     {
@@ -2256,7 +2256,7 @@ public:
         return inv_.invoke_void(vise::natives::PLAYER::CLEAR_PLAYER_WANTED_LEVEL, h);
     }
 
-    /* 1.0.2.1 PLAYER::SET_MAX_WANTED_LEVEL (0x11DC91E6D75B42D3, 1 cell)
+    /* VI 1.0.2.1 PLAYER::SET_MAX_WANTED_LEVEL (0x11DC91E6D75B42D3, 1 cell)
      * hard-clamps to [0, kMaxWantedLevel] (0..6). */
     bool set_max_wanted_level(int32_t max_level) const noexcept
     {
@@ -2311,7 +2311,7 @@ public:
         return inv_.invoke_void(vise::natives::PED::_RESTORE_PED_STAMINA, h, amount);
     }
 
-    /* 1.0.2.1 PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT (0xFC2FB742A0E6A6F3, 2 cells):
+    /* VI 1.0.2.1 PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT (0xFC2FB742A0E6A6F3, 2 cells):
      * Persistently toggles Bit 0 (0x01 = CHEAT_EXPLOSIVE_AMMO) in CPlayerInfo+0x10A.
      * Replaces removed legacy MISC::SET_EXPLOSIVE_AMMO_THIS_FRAME (no per-frame call needed). */
     bool set_explosive_ammo_cheat(bool enabled) const noexcept
@@ -2328,7 +2328,7 @@ public:
         return Player(inv, static_cast<int32_t>(player_index)).set_explosive_ammo_cheat(enabled);
     }
 
-    /* 1.0.2.1 PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG (0x080FFE81EDA3499E, 2 cells):
+    /* VI 1.0.2.1 PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG (0x080FFE81EDA3499E, 2 cells):
      * Binary-proven to persistently toggle Bit 1 (0x02 = CHEAT_FIRE_AMMO) in CPlayerInfo+0x10A.
      * Replaces removed legacy MISC::SET_FIRE_AMMO_THIS_FRAME (no per-frame call needed). */
     bool set_fire_ammo_cheat(bool enabled) const noexcept
@@ -2367,7 +2367,7 @@ private:
     int32_t player_index_ = 0;
 };
 
-/* Ergonomic gameplay & scripted camera helpers (the title 1.0.2.1).
+/* Ergonomic gameplay & scripted camera helpers (VI 1.0.2.1).
  *
  * CRITICAL 1.0.2.1 ABI NOTES:
  *  - Camera handles are 4-byte i32 (script resource type 0x12), NOT 16B handles.
@@ -2397,7 +2397,7 @@ public:
         return inv_.call<vise::Vec3>(vise::natives::CAMERA::GET_GAMEPLAY_CAM_COORD);
     }
 
-    /* 1.0.2.1 CAMERA::GET_GAMEPLAY_CAM_ROT returns radians. */
+    /* VI 1.0.2.1 CAMERA::GET_GAMEPLAY_CAM_ROT returns radians. */
     [[nodiscard]] vise::Vec3 cam_rot_rad(int32_t rot_order = 2) const noexcept
     {
         return inv_.call<vise::Vec3>(vise::natives::CAMERA::GET_GAMEPLAY_CAM_ROT, rot_order);
@@ -2763,7 +2763,7 @@ public:
         return {clock_hours(), clock_minutes(), clock_seconds()};
     }
 
-    /* 1.0.2.1 CLOCK::SET_CLOCK_TIME (0x04D21127C5AD3A60, 4 cells):
+    /* VI 1.0.2.1 CLOCK::SET_CLOCK_TIME (0x04D21127C5AD3A60, 4 cells):
      *   +0x00 i32  hours (0..23)
      *   +0x08 i32  minutes (0..59)
      *   +0x10 i32  seconds (0..59)
@@ -2818,7 +2818,7 @@ public:
         return state;
     }
 
-    /* 1.0.2.1 MISC::SET_CURR_WEATHER_STATE (0x5E2192A205C1C357, 4 cells):
+    /* VI 1.0.2.1 MISC::SET_CURR_WEATHER_STATE (0x5E2192A205C1C357, 4 cells):
      *   +0x00 u32  prev_hash (JOAAT32)
      *   +0x08 u32  next_hash (JOAAT32)
      *   +0x10 f32  blend ([0.0f..1.0f])
@@ -2849,8 +2849,8 @@ public:
         return set_weather(joaat32(weather_name), freeze);
     }
 
-    /* 1.0.2.1 MISC::SET_WEATHER_TYPE (0x01F6A4A5A6E8B0E5, 7 cells):
-     * Unified replacement for the last title's removed SET_WEATHER_TYPE_NOW/_PERSIST/_OVERTIME_PERSIST.
+    /* VI 1.0.2.1 MISC::SET_WEATHER_TYPE (0x01F6A4A5A6E8B0E5, 7 cells):
+     * Unified replacement for V's removed SET_WEATHER_TYPE_NOW/_PERSIST/_OVERTIME_PERSIST.
      *   +0x00 u32  weather_hash (JOAAT32)
      *   +0x08 BOOL set_now
      *   +0x10 BOOL persist
@@ -2903,14 +2903,14 @@ public:
     }
 
     /* NOTE: MISC::SET_RAIN (0xD97CF029E6C203FA) writes an ORPHANED global (0x14AB46404)
-     * with zero readers in the title 1.0.2.1. Retained for ABI completeness; prefer
+     * with zero readers in VI 1.0.2.1. Retained for ABI completeness; prefer
      * set_weather_type() / set_curr_weather_state() and set_puddle_level_override(). */
     bool set_rain(float intensity) const noexcept
     {
         return inv_.invoke_void(vise::natives::MISC::SET_RAIN, intensity);
     }
 
-    /* 1.0.2.1 MISC::SET_WIND_SPEED (0x23FB56602FF3D27D, 1 cell):
+    /* VI 1.0.2.1 MISC::SET_WIND_SPEED (0x23FB56602FF3D27D, 1 cell):
      * Minimum floor wind speed override (CWind::GetGlobalVelocity applies
      * vmaxss(override, baseWindSpeed)). Pass speed < 0.0f to clear the override. */
     bool set_wind_speed(float speed) const noexcept
@@ -2925,7 +2925,7 @@ public:
         return inv_.call<float>(vise::natives::MISC::GET_WIND_SPEED);
     }
 
-    /* 1.0.2.1 surface wetness override (writes g_wetnessOverride @ 0x14AB46410):
+    /* VI 1.0.2.1 surface wetness override (writes g_wetnessOverride @ 0x14AB46410):
      * Upstream MISC::SET_WIND_DIRECTION (0xA0A82DD5D52BBF6E) is MISNAMED in 1.0.2.1 —
      * it does NOT touch wind direction at all; 0x03E950E0 writes wetness to 0x14AB46410
      * (read exclusively by CWeather::UpdateWetness @ 0x00D74BF0). Values >= 0.0f force
@@ -2965,7 +2965,7 @@ public:
     static constexpr float kMinSafeTimeScale = 0.01f;
     static constexpr float kMaxSafeTimeScale = 1.0f;
 
-    /* 1.0.2.1 MISC::SET_TIME_SCALE (0xAF7AB7A9697D509F, 1 cell):
+    /* VI 1.0.2.1 MISC::SET_TIME_SCALE (0xAF7AB7A9697D509F, 1 cell):
      * Clamps to [kMinSafeTimeScale, kMaxSafeTimeScale] (0.01f..1.0f) by default to
      * avoid triggering the g_TimeScaleLocked (0x098F8278) trap on 0.0f and the
      * vminss effective upper cap at 1.0f. Pass force = true to send raw finite values. */
@@ -3021,7 +3021,7 @@ public:
         return inv_.try_call<vise::Vec3>(vise::natives::MAP::_GET_WAYPOINT_COORDS);
     }
 
-    /* Lock-free the title 1.0.2.1 MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD (4 cells):
+    /* Lock-free VI 1.0.2.1 MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD (4 cells):
      * Passes nullptr when out_normal is omitted, or a stack-allocated alignas(16)
      * AlignedVec3 buffer to satisfy the stub's aligned vmovaps stores. */
     [[nodiscard]] std::optional<float> get_ground_z(vise::Vec3 probe,
@@ -3172,7 +3172,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Protagonist (Jason <-> Lucia) & PersChar helpers.
+/* Binary-verified VI 1.0.2.1 Protagonist (Jason <-> Lucia) & PersChar helpers.
  *
  * CRITICAL 1.0.2.1 ABI NOTES:
  *  - PLAYER::SET_PLAYER_MODEL writes to a dead ring buffer with zero consumers.
@@ -3290,8 +3290,8 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 eExplosionTag IDs (parEnumData @ 0x06DED4F0, range [-1, 67]).
- * WARNING: Completely renumbered vs the last title (e.g., Rocket is 38, NOT 4). */
+/* Binary-verified VI 1.0.2.1 eExplosionTag IDs (parEnumData @ 0x06DED4F0, range [-1, 67]).
+ * WARNING: Completely renumbered vs V (e.g., Rocket is 38, NOT 4). */
 enum class ExplosionTag : int32_t {
     DontCare              = -1,
     Grenade               = 0,
@@ -3354,7 +3354,7 @@ enum class ExplosionTag : int32_t {
     DirWaterHydrantLow    = 63,
 };
 
-/* Binary-verified 1.0.2.1 FIRE:: explosion helpers.
+/* Binary-verified VI 1.0.2.1 FIRE:: explosion helpers.
  * CRITICAL ABI: ADD_EXPLOSION uses 7 cells (packed 16B Vec3 at +0x00, tag at +0x10,
  * NO 9th noDamage arg). */
 class Fire {
@@ -3426,7 +3426,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 AUDIO:: radio control helpers (32-bit JOAAT station hashes). */
+/* Binary-verified VI 1.0.2.1 AUDIO:: radio control helpers (32-bit JOAAT station hashes). */
 class Audio {
 public:
     static constexpr uint32_t kRadioOff              = 0x077E9145u; /* joaat32("OFF") */
@@ -3531,7 +3531,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 OBJECT:: spawn & cleanup helpers.
+/* Binary-verified VI 1.0.2.1 OBJECT:: spawn & cleanup helpers.
  *
  * CRITICAL 1.0.2.1 ABI NOTES:
  *  - Prop models use 64-bit MM3-64 hashes (vise::game::model_hash64), NOT JOAAT32.
@@ -3648,7 +3648,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 GRAPHICS:: AnimPostFX, Vision & Timecycle helpers.
+/* Binary-verified VI 1.0.2.1 GRAPHICS:: AnimPostFX, Vision & Timecycle helpers.
  * All AnimPostFX stack hashes and Timecycle modifier keys are 32-bit JOAAT32 hashes. */
 class Graphics {
 public:
@@ -3793,10 +3793,10 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 MAP:: / HUD:: waypoint & minimap helpers.
+/* Binary-verified VI 1.0.2.1 MAP:: / HUD:: waypoint & minimap helpers.
  *
  * CRITICAL 1.0.2.1 ABI NOTES:
- *  - Classic the last title GET_FIRST_BLIP_INFO_ID(8) / DISPLAY_RADAR DO NOT EXIST.
+ *  - Classic V GET_FIRST_BLIP_INFO_ID(8) / DISPLAY_RADAR DO NOT EXIST.
  *    Query waypoints via MAP::IS_WAYPOINT_ACTIVE() + MAP::_GET_WAYPOINT_COORDS().
  *  - CRITICAL ABI TRAP: HUD::_SET_NEW_WAYPOINT_AT_COORD (0x43D5F41AED047FF0)
  *    reads 3 UNPACKED f32 cells (+0x00 x, +0x08 y, +0x10 z) + i32 (+0x18) —
@@ -4015,7 +4015,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 STREAMING:: world-scene, focus & model helpers.
+/* Binary-verified VI 1.0.2.1 STREAMING:: world-scene, focus & model helpers.
  *
  * CRITICAL 1.0.2.1 ABI NOTES:
  *  - Classic blocking STREAMING::LOAD_SCENE(x,y,z) DOES NOT EXIST. Use
@@ -4142,7 +4142,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 INVENTORY:: & Currency Pathset helpers.
+/* Binary-verified VI 1.0.2.1 INVENTORY:: & Currency Pathset helpers.
  *
  * CRITICAL 1.0.2.1 INVENTORY & CURRENCY NOTES (game_scarlett_master.exe):
  *  - The legacy MONEY:: namespace has 0 natives in 1.0.2.1. All player cash balances
@@ -4251,7 +4251,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Clock & Time helpers (`CLOCK::`, 46 live natives).
+/* Binary-verified VI 1.0.2.1 Clock & Time helpers (`CLOCK::`, 46 live natives).
  *
  * CRITICAL 1.0.2.1 CLOCK ABI NOTES (game_scarlett_master.exe):
  *  - CLOCK::SET_CLOCK_TIME (0x04D21127C5AD3A60) takes 4 cells:
@@ -4365,10 +4365,10 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Water, Ocean Waves & Flooding helpers (`WATER::`, all 13 live).
+/* Binary-verified VI 1.0.2.1 Water, Ocean Waves & Flooding helpers (`WATER::`, all 13 live).
  *
  * CRITICAL 1.0.2.1 WATER ABI NOTES (game_scarlett_master.exe):
- *  - Classic the last title water natives (MODIFY_WATER, SET_DEEP_OCEAN_SCALER, TEST_PROBE_AGAINST_WATER)
+ *  - Classic V water natives (MODIFY_WATER, SET_DEEP_OCEAN_SCALER, TEST_PROBE_AGAINST_WATER)
  *    are REMOVED in 1.0.2.1.
  *  - WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE (0x077EC09603F21411, 2 cells) enforces
  *    (u32)(scale + 1) <= 13: valid range is [-1..12] (-1 clears override, 0 glassy calm,
@@ -4501,7 +4501,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 World Traffic, Ped Population Density & Area-Clear helpers.
+/* Binary-verified VI 1.0.2.1 World Traffic, Ped Population Density & Area-Clear helpers.
  *
  * CRITICAL 1.0.2.1 POPULATION & DENSITY ABI NOTES (game_scarlett_master.exe):
  *  - Per-frame vehicle density multipliers (0x0A4A7D14 random, 0x0A4A7D20 parked) are
@@ -4705,7 +4705,7 @@ public:
     /* Exact 4-cell ABI (0x20B) for MISC::CLEAR_AREA (0x15882A4EC477D569):
      *   +0x00..+0x0F packed Vec3 pos (2 cells)
      *   +0x10        f32 radius (1 cell, > 0.0f)
-     *   +0x18        u64 clear_flags_mask (1 cell; replaces the last title's 4 bool flags). */
+     *   +0x18        u64 clear_flags_mask (1 cell; replaces V's 4 bool flags). */
     bool clear_area(vise::Vec3 pos, float radius, uint64_t clear_flags_mask = 0u) const noexcept
     {
         if (!is_finite(pos) || !std::isfinite(radius) || radius <= 0.0f)
@@ -4723,10 +4723,10 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Pathfinding, Road Nodes & Streets (`PATH::`, 88 natives).
+/* Binary-verified VI 1.0.2.1 Pathfinding, Road Nodes & Streets (`PATH::`, 88 natives).
  *
  * CRITICAL 1.0.2.1 PATH ABI NOTES (game_scarlett_master.exe):
- *  - Classic the last title PATHFIND:: is renamed to PATH:: in 1.0.2.1.
+ *  - Classic V PATHFIND:: is renamed to PATH:: in 1.0.2.1.
  *  - MIXED HEADING UNITS:
  *      * PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING outputs RADIANS [-pi, +pi]
  *        via ComputeNodeHeading (0x0104F8D0).
@@ -4740,7 +4740,7 @@ private:
  *    GET_APPROX_FLOOR_FOR_POINT take x in cell 0 and y in cell 1.
  *  - SKIPPED-CELL TRAP: PATH::GET_RANDOM_VEHICLE_NODE (8 cells) leaves cells
  *    +0x18 and +0x28 unread and reads outPos at +0x30 and outNodeId at +0x38.
- *  - PATH::IS_POINT_ON_ROAD takes 2 cells ONLY (packed Vec3; the last title's Vehicle arg removed).
+ *  - PATH::IS_POINT_ON_ROAD takes 2 cells ONLY (packed Vec3; V's Vehicle arg removed).
  */
 class Pathfind {
 public:
@@ -4977,10 +4977,10 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Leonida Map Zones & Location Metadata (`MAP::` + `MISC::`).
+/* Binary-verified VI 1.0.2.1 Leonida Map Zones & Location Metadata (`MAP::` + `MISC::`).
  *
  * CRITICAL 1.0.2.1 ZONES ABI NOTES (game_scarlett_master.exe):
- *  - Classic the last title ZONE:: namespace is 100% removed (0 natives in 1.0.2.1).
+ *  - Classic V ZONE:: namespace is 100% removed (0 natives in 1.0.2.1).
  *  - Zones are 32-bit JOAAT32 hashes queried via MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD,
  *    overridden on the minimap via MAP::_SET_CURRENT_MAP_ZONE / _RESET_MINIMAP_CURRENT_ZONE
  *    (default 0x9099ABE4 = JOAAT32("WORLD")), and inspected via SIMD Swiss-table
@@ -5117,7 +5117,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 DispatchType parEnumData (0xC1FB74DB, 0..13). */
+/* Binary-verified VI 1.0.2.1 DispatchType parEnumData (0xC1FB74DB, 0..13). */
 enum class DispatchType : int32_t {
     Invalid = 0, PoliceAutomobile = 1, PoliceHelicopter = 2, FireDepartment = 3,
     SwatAutomobile = 4, AmbulanceDepartment = 5, PoliceRiders = 6,
@@ -5125,7 +5125,7 @@ enum class DispatchType : int32_t {
     OnFoot = 10, PoliceDogs = 11, Unknown12 = 12, PolicePlane = 13,
 };
 
-/* Binary-verified 1.0.2.1 Law & Wanted Subsystem (`LAW::`, CPedECS_C4A, CIncident).
+/* Binary-verified VI 1.0.2.1 Law & Wanted Subsystem (`LAW::`, CPedECS_C4A, CIncident).
  * Notes: Ped queries take 16B Ped scrGuid; PLAYER::SET_DISPATCH_COPS_FOR_PLAYER takes
  * incidentId (NOT player index); _BLOCK_LAW_RESPONSE_FOR_ENTITY is a no-op stub (omitted). */
 class Law {
@@ -5205,7 +5205,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Path & Road-Node Subsystem (`PATH::`).
+/* Binary-verified VI 1.0.2.1 Path & Road-Node Subsystem (`PATH::`).
  * Hides mixed rad/deg heading traps behind *_rad() / *_deg() helpers, enforces alignas(16)
  * AlignedVec3 for vmovaps stores, pads skipped cells (GET_RANDOM_VEHICLE_NODE / _WATER_NODE
  * / GET_CLOSEST_ROAD), and packs 2D floats in cell 0 for _IS_ROAD_NODE_REGION_LOADED. */
@@ -5363,7 +5363,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Interior / MLO Subsystem (`INTERIOR::`).
+/* Binary-verified VI 1.0.2.1 Interior / MLO Subsystem (`INTERIOR::`).
  * MLO names use 64-bit model_hash64 (MM3-64); entity sets & room keys use 32-bit joaat32.
  * REFRESH_INTERIOR is removed; _CLEAR_FORCED_INTERIOR is a no-op stub (omitted). */
 class Interior {
@@ -5436,7 +5436,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Script Thread & VM Subsystem (`SCRIPT::`).
+/* Binary-verified VI 1.0.2.1 Script Thread & VM Subsystem (`SCRIPT::`).
  * Key 1.0.2.1 breaking changes encoded here:
  *  - DOES_SCRIPT_EXIST takes a 32-bit JOAAT32 hash (NOT const char*).
  *  - IS_THREAD_ACTIVE is a 2-cell lockless stub (+0x08 BOOL includeExitingOrPaused).
@@ -5534,7 +5534,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Persistent Character Subsystem (`PERSCHAR::`).
+/* Binary-verified VI 1.0.2.1 Persistent Character Subsystem (`PERSCHAR::`).
  * Live PersChar and Ped handles are 16-byte NativeHandle (scrGuid). PersChar IDs and
  * outfit hashes use 32-bit joaat32; model hashes use 64-bit model_hash64 (MM3-64). */
 class PersChar {
@@ -5616,7 +5616,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 PropSet Subsystem (`PROPSET::`).
+/* Binary-verified VI 1.0.2.1 PropSet Subsystem (`PROPSET::`).
  * PropSet identifiers are 32-bit JOAAT32 hashes (NOT 64-bit). Vehicle PropSets use
  * 0..7 slot indices, and live PropSet handles are 16-byte NativeHandle (scrGuid). */
 class PropSet {
@@ -5682,8 +5682,8 @@ private:
 };
 
 
-/* Binary-verified 1.0.2.1 AnimScene / Cutscene Subsystem (`ANIMSCENE::`).
- * Replaces the last title `CUTSCENE::`. `CREATE_ANIM_SCENE`, `TAKE_OWNERSHIP_OF_ANIM_SCENE`,
+/* Binary-verified VI 1.0.2.1 AnimScene / Cutscene Subsystem (`ANIMSCENE::`).
+ * Replaces V `CUTSCENE::`. `CREATE_ANIM_SCENE`, `TAKE_OWNERSHIP_OF_ANIM_SCENE`,
  * and `_FIND_SCENE_FOR_ENTITY` return 8-byte managed handles (`uint64_t`, 0 if none).
  * `Entity` and `Ped` parameters are 16-byte `vise::NativeHandle` (`scrGuid`).
  * `ANIMSCENE::_REGISTER_ANIM_SCENE_BY_NAME` (`0x5856A33AB305C4EB`) is intentionally
@@ -5763,7 +5763,7 @@ struct HudColorRgba {
     int32_t a = 0;
 };
 
-/* Binary-verified 1.0.2.1 HUD, Radar & Projection Subsystem (`HUD::`).
+/* Binary-verified VI 1.0.2.1 HUD, Radar & Projection Subsystem (`HUD::`).
  * `GET_HUD_SCREEN_POSITION_FROM_WORLD_POSITION` packs `worldPos` as a 16-byte
  * `vise::Vec3` (cells +0x00..+0x0F) followed by float out-pointers. Color names
  * use 32-bit JOAAT32 hashes. */
@@ -5837,7 +5837,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Timecycle & AnimPostFX Subsystem (`GRAPHICS::`).
+/* Binary-verified VI 1.0.2.1 Timecycle & AnimPostFX Subsystem (`GRAPHICS::`).
  * Complements `Graphics` with advanced AnimPostFX stack lifecycle, strength/potency,
  * packed 8-byte vec2 transition curves, 16-byte packed world position & entity target
  * binding, volume attachment, update suspension, and atmosphere timecycle parameters. */
@@ -5967,7 +5967,7 @@ private:
 };
 
 
-/* Binary-verified 1.0.2.1 Audio Scene, Ambient Zone & Scripted Speech Subsystem (`AUDIO::`).
+/* Binary-verified VI 1.0.2.1 Audio Scene, Ambient Zone & Scripted Speech Subsystem (`AUDIO::`).
  * Ambient zone, mix scene, and audio mode identifiers are 32-bit lowercase JOAAT32 hashes
  * (NOT C-strings). `Vehicle` and `Ped` parameters are 16-byte `vise::NativeHandle` (`scrGuid`).
  * `AUDIO::_IS_AUDIO_MIX_SCENE_ACTIVE` (`0xBF3948AADF480964`) is intentionally omitted because
@@ -6046,7 +6046,7 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Binary-verified 1.0.2.1 Retail Telemetry Subsystem (`MISC::_TELEMETRY_*`).
+/* Binary-verified VI 1.0.2.1 Retail Telemetry Subsystem (`MISC::_TELEMETRY_*`).
  * All 11 natives are live in retail 1.0.2.1. `fast_travel()` automatically pads
  * skipped cell `+0x00` with 0 because the native stub reads only `[args + 8]`. */
 class Telemetry {
@@ -6121,7 +6121,7 @@ private:
 };
 
 /* Binary-verified 1.0.2.1 request struct for `PED::_REQUEST_RAGDOLL_FOR_PED`
- * (`0x54B629567F80CD9A`), replacing removed the last title `PED::SET_PED_TO_RAGDOLL`.
+ * (`0x54B629567F80CD9A`), replacing removed V `PED::SET_PED_TO_RAGDOLL`.
  * Exact binary layout: +0x00 u32 type_hash, +0x04 i32 min_time_ms, +0x08 i32 max_time_ms,
  * +0x0C i32 script_mode, +0x50 u32 bone_or_explosion_param, +0x70 NativeHandle source_entity. */
 struct alignas(8) RagdollParams {
@@ -6143,7 +6143,7 @@ static_assert(offsetof(RagdollParams, bone_or_explosion_param) == 0x50u);
 static_assert(offsetof(RagdollParams, source_entity) == 0x70u);
 static_assert(sizeof(RagdollParams) == 0x80u);
 
-/* Binary-verified 1.0.2.1 Ped Ragdoll / Euphoria Subsystem (`PED::*RAGDOLL*`).
+/* Binary-verified VI 1.0.2.1 Ped Ragdoll / Euphoria Subsystem (`PED::*RAGDOLL*`).
  * Complements `Ped::set_can_ragdoll` with the 1.0.2.1 `RagdollParams*` request ABI,
  * 21-bit `eRagdollBlockingFlags` bitmask control, ragdoll state/timer queries,
  * collision/disable/low-LOD toggles, 16-byte packed Vec3 bone scaling, and corpse friction. */

@@ -3198,6 +3198,49 @@ fn prompt_button(me: Relay, key: u32, prompt: Option<KeyPrompt>, gave_way: bool)
     // controller-disconnected screen. The key then acts as the key alone.
     if let Some(source) = source.filter(|_| gave_way || pad_ready("prompt")) {
         apply_press_many(&mut lock(&HELD), PROMPT_MARK | key, &[(source, is_axis(source), 1.0)], me.emit());
+        if key == ESC && capture().menu && prompt.and_then(|p| p.action).is_some_and(|id| MENU_BACK_ACTIONS.contains(&id)) {
+            *lock(&MENU_BACK) = Some(MenuBack { at: Instant::now(), source, step: BackStep::Tap });
+        }
+    }
+}
+
+/// Esc in a menu. The title goes back for a short press of the button and leaves every menu for a
+/// long one; a press between the two (200 to 350 ms, an ordinary one of a key) did nothing. So a
+/// press is a tap at once, and the long press follows only if Esc is still held after
+/// [`BACK_HOLD`] and the menu is still there.
+#[derive(Clone, Copy)]
+struct MenuBack {
+    at: Instant,
+    source: u32,
+    step: BackStep,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BackStep {
+    Tap,
+    Waiting,
+}
+
+static MENU_BACK: Mutex<Option<MenuBack>> = Mutex::new(None);
+/// Longer than a closing menu takes to be gone (0.5 s), so that the button never reaches play.
+const BACK_HOLD: Duration = Duration::from_millis(700);
+
+fn menu_back_poll(me: Relay, now: Instant) {
+    let mut back = lock(&MENU_BACK);
+    let Some(b) = back.as_mut() else { return };
+    let held = now.saturating_duration_since(b.at);
+    if b.step == BackStep::Tap && held >= BUTTON_TAP {
+        b.step = BackStep::Waiting;
+        if let Some(code) = deep_code(ESC) {
+            me.send(code, 11, 0.0);
+        }
+        let_go(me, PROMPT_MARK | ESC);
+    } else if b.step == BackStep::Waiting && held >= BACK_HOLD {
+        let source = b.source;
+        *back = None;
+        if capture().menu && esc_prompt().and_then(|p| p.action).is_some_and(|id| MENU_BACK_ACTIONS.contains(&id)) {
+            hold_button(me, PROMPT_MARK | ESC, source);
+        }
     }
 }
 
@@ -3303,6 +3346,7 @@ fn button_key_poll() -> Option<u32> {
     let me = relay_target()?;
     let now = Instant::now();
     let mut gestures = lock(&GESTURES);
+    menu_back_poll(me, now);
     for p in &mut gestures.held {
         if let Press::Waiting { at, button } = p.press
             && now.saturating_duration_since(at) >= BUTTON_HOLD && pad_ready("Key^ hold")
@@ -3803,6 +3847,7 @@ impl DeepPress {
                 }
                 if key == ESC {
                     ESC_SPENT.store(false, Relaxed);
+                    *lock(&MENU_BACK) = None;
                 }
                 apply_release(held, PROMPT_MARK | key, send);
             }

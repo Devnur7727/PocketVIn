@@ -298,11 +298,23 @@ pub struct Bridge {
     import: Import,
 }
 
+/// Which of the filter's passes comes next: its part of the picture in the upper bits, the pass in the lower ones.
+unsafe extern "C" fn tell_pass(cmd: VkCommandBuffer, pass: u32) {
+    crate::vk::trail::within(cmd, STEP, || TELLING.load(Ordering::Relaxed) << 16 | pass);
+}
+
+const STEP: [u8; 4] = *b"RRPS";
+static TELLING: AtomicU32 = AtomicU32::new(0);
+
 impl Bridge {
     pub fn open(dir: &Path) -> Result<Self, String> {
         let path = dir.join(LIB);
         let symbol = super::dlss::symbols(&path)?;
         unsafe {
+            // A bridge from before tells nothing.
+            if let Ok(tell) = symbol(c"rr_tell") {
+                std::mem::transmute::<*mut c_void, unsafe extern "C" fn(unsafe extern "C" fn(VkCommandBuffer, u32))>(tell)(tell_pass);
+            }
             Ok(Self {
                 create: std::mem::transmute::<*mut c_void, Create>(symbol(c"rr_create")?),
                 plan: std::mem::transmute::<*mut c_void, Plan>(symbol(c"rr_plan")?),
@@ -1189,6 +1201,7 @@ impl Effect {
         if let (Some(mask), Some((views, light))) = (&input.thin, &input.enlarged) {
             super::thin::clear(cmd, mask, views[1], light)?;
         }
+        TELLING.store(signal, Ordering::Relaxed);
         unsafe { (bridge.record)(context.handle, crate::vk::tape::driver(cmd), &frame) };
         if self.previous.is_none() {
             tracing::info!(?size, part, passes, "AMD Ray Regeneration active");

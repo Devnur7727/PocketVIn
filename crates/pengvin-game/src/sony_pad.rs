@@ -75,6 +75,11 @@ pub(crate) fn show(out: Output) {
     }
 }
 
+/// Whether a DualSense or DualShock 4 gets the title's effects.
+pub fn plugged() -> bool {
+    SONY.state().holder.is_some()
+}
+
 /// Says which pad the player used last. `None` for one whose hardware nobody can name, such as a remapper's.
 pub fn used(pad: Option<Plugged>) {
     let mut state = SONY.state();

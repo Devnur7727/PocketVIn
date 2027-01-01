@@ -615,6 +615,51 @@ pub fn redirect(from: &Path, to: &Path) -> io::Result<()> {
     SHADOW.set(shadow).map_err(|_shadow| io::Error::other("a settings shadow is already installed"))
 }
 
+/// Set once a mod that needs no loader is in: such a mod keeps its files beside the title, and nothing may be written there.
+static MODS_FILES: OnceLock<ModsFiles> = OnceLock::new();
+
+struct ModsFiles {
+    title: PathBuf,
+    mods: PathBuf,
+}
+
+/// From now on what is written beside the title goes to the mods folder `mods`, and `mods\\` beside the title is that folder.
+pub fn keep_mods_files(title: &Path, mods: &Path) {
+    MODS_FILES.get_or_init(|| ModsFiles { title: canonical_root(title), mods: canonical_root(mods) });
+}
+
+impl ModsFiles {
+    /// The parts of `path` below the title's folder.
+    fn below(&self, path: &Path) -> Option<Vec<String>> {
+        let mut rest = path.components();
+        for part in self.title.components() {
+            if !rest.next()?.as_os_str().eq_ignore_ascii_case(part.as_os_str()) {
+                return None;
+            }
+        }
+        Some(rest.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect())
+    }
+
+    /// Where `path`, which the title does not have when `missing`, lies among the mods' files.
+    fn place(&self, path: &Path, mode: ResolveMode, missing: bool) -> Option<Result<PathBuf, u32>> {
+        let parts = self.below(path)?;
+        let (first, rest) = parts.split_first()?;
+        if first.eq_ignore_ascii_case("mods") {
+            return Some(resolve_on_disk(self.mods.clone(), rest, mode));
+        }
+        if !missing {
+            return (mode == ResolveMode::Change).then_some(Err(ERROR_ACCESS_DENIED));
+        }
+        let own = rest.is_empty().then(|| resolve_on_disk(self.mods.clone(), &parts, mode))?;
+        (own.is_ok() || mode == ResolveMode::Create).then_some(own)
+    }
+
+    /// Whether `host` is a file of the title's.
+    fn titles(&self, host: &Path) -> bool {
+        !host.starts_with(&self.mods) && self.below(host).is_some()
+    }
+}
+
 pub fn resolve_path(win_path: &str, mode: ResolveMode) -> Result<PathBuf, u32> {
     resolve_with(win_path, mode, SHADOW.get())
 }
@@ -649,7 +694,15 @@ fn locate(win_path: &str, mode: ResolveMode) -> Result<Located, u32> {
 fn locate_with(win_path: &str, mode: ResolveMode, shadow: Option<&Shadow>) -> Result<Located, u32> {
     let (anchor, parts) = parse_win_path(win_path)?;
     let named = file_overlay::active().then(|| joined(&anchor, &parts));
+    let kept = MODS_FILES.get().map(|kept| (kept, joined(&anchor, &parts)));
     let on_disk = resolve_on_disk(anchor, &parts, mode);
+    if let Some((kept, path)) = kept {
+        let missing = !on_disk.as_ref().is_ok_and(|host| host.symlink_metadata().is_ok())
+            && (named.is_none() || file_overlay::find(&path).is_none());
+        if let Some(place) = kept.place(&path, mode, missing) {
+            return place.map(|host| Located { host, shown: None });
+        }
+    }
     if let Ok(host) = &on_disk
         && let Some(shadow) = shadow.filter(|s| s.maps(host))
     {
@@ -1449,6 +1502,11 @@ fn open_file(
         && (want_write
             || !matches!(disposition, OPEN_EXISTING | OPEN_ALWAYS)
             || flags & FILE_FLAG_DELETE_ON_CLOSE != 0)
+    {
+        return Err(ERROR_ACCESS_DENIED);
+    }
+    if (want_write || matches!(disposition, CREATE_ALWAYS | TRUNCATE_EXISTING))
+        && MODS_FILES.get().is_some_and(|kept| kept.titles(&host))
     {
         return Err(ERROR_ACCESS_DENIED);
     }
@@ -4120,5 +4178,35 @@ pub(crate) mod tests {
         assert_eq!(read, 64);
         assert_eq!(pages.listed(), [PAGE, 2 * PAGE, 3 * PAGE]);
         assert_eq!(crate::sync::CloseHandle(h), 1);
+    }
+}
+
+#[cfg(test)]
+mod mods_files_tests {
+    use super::*;
+
+    #[test]
+    fn what_mods_write_beside_the_title_goes_to_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (title, mods) = (dir.path().join("title"), dir.path().join("mods"));
+        for folder in [&title, &mods] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        std::fs::write(title.join("data.rpf"), b"").unwrap();
+        std::fs::write(mods.join("kept.txt"), b"").unwrap();
+        let kept = ModsFiles { title: canonical_root(&title), mods: canonical_root(&mods) };
+        let (mods, at) = (kept.mods.clone(), |name: &str| kept.title.join(name));
+
+        assert_eq!(kept.place(&at("mod.log"), ResolveMode::Create, true), Some(Ok(mods.join("mod.log"))));
+        assert_eq!(kept.place(&at("kept.txt"), ResolveMode::Existing, true), Some(Ok(mods.join("kept.txt"))));
+        assert_eq!(kept.place(&at("MODS").join("new"), ResolveMode::Create, true), Some(Ok(mods.join("new"))));
+        assert_eq!(kept.place(&at("mods"), ResolveMode::Existing, true), Some(Ok(mods.clone())));
+        // The title's own files, and what it only looks for, are left as they are; nothing takes one away.
+        assert_eq!(kept.place(&at("data.rpf"), ResolveMode::Existing, false), None);
+        assert_eq!(kept.place(&at("no.rpf"), ResolveMode::Existing, true), None);
+        assert_eq!(kept.place(&at("pack").join("setup2.xml"), ResolveMode::Existing, true), None);
+        assert_eq!(kept.place(&at("data.rpf"), ResolveMode::Change, false), Some(Err(ERROR_ACCESS_DENIED)));
+        assert_eq!(kept.place(&dir.path().join("saves"), ResolveMode::Create, true), None);
+        assert!(kept.titles(&at("data.rpf")) && !kept.titles(&mods.join("kept.txt")));
     }
 }

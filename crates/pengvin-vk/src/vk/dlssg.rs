@@ -1536,55 +1536,6 @@ impl Drop for Feature {
 // SAFETY: used by the presenter alone, after the thread that made it ended.
 unsafe impl Send for Feature {}
 
-/// Apex NR takes over a second of processor time to set its feature up, and the title stood still for it as the first
-/// world came up. The sizes are the last start's: with others the feature is made when it is needed, as before.
-mod ahead {
-    use super::*;
-
-    pub(super) type Made = std::thread::JoinHandle<Result<Result<Feature, String>, u32>>;
-
-    fn file() -> PathBuf {
-        crate::settings::settings().cache.join("apex-nr").join("last-feature.txt")
-    }
-
-    pub(super) fn parse(text: &str) -> Option<([u32; 2], VkFormat, [u32; 2], bool)> {
-        let n: Vec<u32> = text.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
-        let &[w, h, format, rw, rh, pq] = n.as_slice() else { return None };
-        ([w, h, rw, rh].iter().all(|v| (1..=16384).contains(v)) && rw <= w && rh <= h && pq <= 1)
-            .then_some(([w, h], format as VkFormat, [rw, rh], pq == 1))
-    }
-
-    pub(super) fn remember(size: [u32; 2], format: VkFormat, render: [u32; 2], pq: bool) {
-        let text = format!("{} {} {} {} {} {}", size[0], size[1], format as u32, render[0], render[1], u32::from(pq));
-        if let Err(why) = std::fs::write(file(), text) {
-            tracing::debug!(%why, "Frame generation: the feature's sizes are not kept for the next start");
-        }
-    }
-
-    pub(super) fn start(ctx: &'static VkContext, library: &'static Library) -> Option<Made> {
-        let (size, format, render, pq) = parse(&std::fs::read_to_string(file()).ok()?)?;
-        // A thread block of its own: on Linux a plain thread keeps its parent's, and the library's stack probe
-        // (`__chkstk`) then writes down the parent's stack until it faults.
-        pengvin_win32::thread::spawn_with_teb(
-            pengvin_linux::thread::Class::Compile,
-            "pengvin-dlssg-ahead",
-            0,
-            move || Feature::create(ctx, library, Mode::Apex, size, format, render, pq),
-        )
-        .ok()
-    }
-
-    /// The feature made ahead, once; waits for its thread.
-    pub(super) fn take(made: &mut Option<Made>) -> Option<Feature> {
-        made.take()?
-            .join()
-            .ok()?
-            .ok()?
-            .inspect_err(|why| tracing::warn!(%why, "Frame generation: the feature was not made ahead"))
-            .ok()
-    }
-}
-
 // ---------------------------------------------------------------------------------------------- pacing
 
 struct Pending {
@@ -1609,6 +1560,26 @@ struct Pending {
     /// Its batch may stretch its steps by the recent [`Overrun`] of GPU batches.
     stretches: bool,
     due: Instant,
+    /// It is with the driver already, which shows it when told ([`Hold`]): its result, and the id its timing record is
+    /// asked under.
+    held: Option<(VkResult, Option<u64>)>,
+}
+
+/// Our Windows driver copies a present to the screen's buffer when it is handed over and shows it when told. A copy made
+/// only when the frame is due waits for what the card has in hand by then, up to several milliseconds.
+#[derive(Clone, Copy)]
+pub(super) struct Hold {
+    pub(super) next: unsafe extern "system" fn(VkDevice, VkSwapchainKHR) -> VkBool32,
+    pub(super) show: unsafe extern "system" fn(VkDevice, VkSwapchainKHR) -> VkResult,
+}
+
+static HOLD: OnceLock<Hold> = OnceLock::new();
+
+/// (Test) `PENGVIN_TEST_HOLD=0`: each present is copied when it is due.
+pub(super) fn install_hold(hold: Hold) {
+    if !std::env::var("PENGVIN_TEST_HOLD").is_ok_and(|asked| asked == "0") {
+        let _ = HOLD.set(hold);
+    }
 }
 
 /// What the pacing thread did, told every [`STATS_EVERY`].
@@ -1931,6 +1902,15 @@ impl OnScreen {
     }
 }
 
+/// Whether [`OnScreen::early`] is used. Not on Windows: a present there goes to the screen by itself, no compositor draws
+/// it, and presents 12 and 17 ms apart instead of 14 are shown so; a screen of variable refresh repeats the old picture
+/// in the long gap, and the next frame waits for that. (Test) `PENGVIN_TEST_REAL_EARLY=1`.
+fn real_goes_early() -> bool {
+    static ASKED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| !cfg!(windows) || std::env::var("PENGVIN_TEST_REAL_EARLY").is_ok_and(|asked| asked == "1"));
+    *ASKED
+}
+
 /// Title frames in a row without a generated one after which none is held for the screen's refresh: more than a scene cut
 /// or a frame without its inputs takes in play.
 const PLAIN_FRAMES: u32 = 8;
@@ -1951,6 +1931,8 @@ struct PacerState {
     /// That screen refreshes when a present comes: spacing presents evenly is all it needs, slots would only round them.
     variable: bool,
     kind: RefreshKind,
+    /// The driver took no present ahead of its time: none is tried again before the next one is shown.
+    full: bool,
     /// Presents since the refresh was last read.
     unread: u32,
     /// The refresh interval the last frame with a refresh of its own went out in, where presents keep to refresh slots.
@@ -2186,7 +2168,7 @@ impl Pacer {
             p.step = (p.step + grow).saturating_sub(cut);
         }
         // The step after the real frame takes what the one before it gives, so the next batch's turn stays where it was.
-        let early = if stretches && shown == 2 { state.on_screen.early(step) } else { Duration::ZERO };
+        let early = if real_goes_early() && stretches && shown == 2 { state.on_screen.early(step) } else { Duration::ZERO };
         if !early.is_zero()
             && let Some(at) = state.queue.iter().position(|p| p.due == front_due && p.generated)
             && let Some(real) = state.queue.get(at + 1).filter(|p| !p.generated)
@@ -2308,6 +2290,7 @@ impl Pacer {
                 spare,
                 stretches,
                 due: base + delay,
+                held: None,
             });
         }
         drop(state);
@@ -2382,6 +2365,9 @@ impl Pacer {
                 (slot, period, early)
             });
             let at = slot.as_ref().map_or(due, |(slot, ..)| slot.at);
+            if now < at && self.hold_next(&mut state, at - now) {
+                continue;
+            }
             if now < at {
                 // Windows ends a timed wait on a condition up to two milliseconds late: the last part is slept on a
                 // precise timer, without the lock, and what is due is then looked at anew.
@@ -2425,6 +2411,31 @@ impl Pacer {
                 self.gone.notify_all();
             }
         }
+    }
+
+    /// Hands the driver the next finished frame ahead of its time ([`Hold`]). Those behind the front one only while that
+    /// one is not about to go out: it would wait for their copies.
+    fn hold_next(&self, state: &mut PacerState, left: Duration) -> bool {
+        const CLEAR: Duration = Duration::from_millis(4);
+        let (Some(hold), Some(ctx)) = (HOLD.get(), self.ctx) else { return false };
+        let Some(k) = state.queue.iter().position(|p| p.held.is_none()) else { return false };
+        if state.full || state.queue[k].ready.is_some() || (k > 0 && left < CLEAR) || state.error.is_some() {
+            return false;
+        }
+        let Some(p) = state.queue.remove(k) else { return false };
+        // SAFETY: a live swapchain of this device; presents on it are all made under `state`.
+        let held = if unsafe { (hold.next)(ctx.device, p.swapchain) } == 0 {
+            state.full = true;
+            None
+        } else {
+            let start = Instant::now();
+            match self.hand_over(state, &p, start) {
+                Ok(handed) => Some(handed),
+                Err(r) => Some((r, None)),
+            }
+        };
+        state.queue.insert(k, Pending { held, ..p });
+        held.is_some()
     }
 
     /// Presents `p` on the graphics queue. Callers hold `state`, so presents keep their order.
@@ -2563,9 +2574,45 @@ impl Pacer {
                 return VK_SUCCESS;
             }
         }
+        state.full = false;
+        let (r, asked) = match p.held {
+            Some((r @ (VK_SUCCESS | VK_SUBOPTIMAL_KHR), asked)) => match (HOLD.get(), self.ctx) {
+                (Some(hold), Some(ctx)) => {
+                    // SAFETY: as when it was handed over.
+                    match unsafe { (hold.show)(ctx.device, p.swapchain) } {
+                        VK_SUCCESS => (r, asked),
+                        failed => (failed, asked),
+                    }
+                }
+                _ => return VK_ERROR_INITIALIZATION_FAILED,
+            },
+            Some((failed, _)) => return failed,
+            None => match self.hand_over(state, p, start) {
+                Ok(handed) => handed,
+                Err(r) => return r,
+            },
+        };
+        if r == VK_ERROR_DEVICE_LOST {
+            crate::console_side::report_failure("VK_ERROR_DEVICE_LOST in vkQueuePresentKHR", true);
+            return r;
+        }
+        if let Some(id) = asked {
+            let follows = !state.stats.apart;
+            let inflight = &mut state.stats.inflight;
+            if inflight.len() >= 512 {
+                inflight.pop_front();
+            }
+            inflight.push_back((id, start, p.generated, follows));
+        }
+        state.stats.apart = asked.is_none();
+        self.after_present(state, p, r)
+    }
+
+    /// `vkQueuePresentKHR` of `p`: its result, and the id its timing record is asked under.
+    fn hand_over(&self, state: &mut PacerState, p: &Pending, start: Instant) -> Result<(VkResult, Option<u64>), VkResult> {
         let guard = super::shown::presenting();
         if !super::turn::taken() {
-            return VK_ERROR_OUT_OF_DATE_KHR;
+            return Err(VK_ERROR_OUT_OF_DATE_KHR);
         }
         let asked = p.timed && p.domain.is_some() && super::shown::may_time(p.swapchain);
         state.stats.asked += u64::from(asked);
@@ -2593,7 +2640,7 @@ impl Pacer {
             pResults: std::ptr::null_mut(),
         };
         let Some((ctx, present)) = self.ctx.and_then(|ctx| Some((ctx, ctx.dev.queue_present_khr?))) else {
-            return VK_ERROR_INITIALIZATION_FAILED;
+            return Err(VK_ERROR_INITIALIZATION_FAILED);
         };
         let present_queue = self
             .dedicated_present
@@ -2614,29 +2661,19 @@ impl Pacer {
         drop(q);
         drop(graphics);
         if r == VK_ERROR_DEVICE_LOST {
-            drop(guard);
-            crate::console_side::report_failure("VK_ERROR_DEVICE_LOST in vkQueuePresentKHR", true);
-            return r;
+            return Ok((r, None));
         }
         let called = locked.elapsed();
         // From the present's start: the waits for `presenting` and the queue lock (the work between is a few struct fills).
         let waited = locked.saturating_duration_since(start);
         state.stats.locks[usize::from(p.generated)].add(waited, None);
         state.stats.call[usize::from(p.generated)].add(called, None);
-        let mut recorded = false;
-        if asked {
-            let id = super::shown::next_id();
-            recorded = super::shown::time_asked(&guard, p.swapchain, id, r);
-            if recorded {
-                let follows = !state.stats.apart;
-                let inflight = &mut state.stats.inflight;
-                if inflight.len() >= 512 {
-                    inflight.pop_front();
-                }
-                inflight.push_back((id, start, p.generated, follows));
-            }
-        }
-        state.stats.apart = !recorded;
+        let id = asked.then(super::shown::next_id).filter(|&id| super::shown::time_asked(&guard, p.swapchain, id, r));
+        Ok((r, id))
+    }
+
+    /// What follows a present: the screen's refresh looked at now and then, and the counts.
+    fn after_present(&self, state: &mut PacerState, p: &Pending, r: VkResult) -> VkResult {
         let window = (pengvin_win32::window::focused(), pengvin_win32::window::fullscreen());
         if state.kind.window != window {
             state.kind.window = window;
@@ -2649,7 +2686,7 @@ impl Pacer {
             #[cfg(windows)]
             let now = super::screen_windows::refresh_now();
             #[cfg(not(windows))]
-            let now = super::shown::refresh_now(&guard, ctx, p.swapchain);
+            let now = self.ctx.and_then(|ctx| super::shown::refresh_now(&super::shown::presenting(), ctx, p.swapchain));
             if let Some(super::shown::Refresh { period, variable }) = now {
                 // This presenter bypasses the normal present-wait thread's display updates.
                 crate::pacing::policy().set_menu_refresh(period.as_nanos() as u64);
@@ -2762,6 +2799,50 @@ fn extra_images(frames: usize) -> u32 {
     (3 * frames as u32 + 1).max(4)
 }
 
+/// The title's picture alone, where the window has bars beside it: FSR and XeFG generate from these, so the bars cost
+/// nothing and the title's motion and depth, which cover the picture, are not stretched over them.
+struct Inner {
+    at: [u32; 2],
+    back: OwnImage,
+    outs: Vec<OwnImage>,
+}
+
+impl Inner {
+    fn fits(&self, picture: Picture, scene: VkFormat, format: VkFormat, outputs: usize) -> bool {
+        self.at == picture.at && self.back.fits(picture.size, scene) && self.outs.len() == outputs && self.outs.iter().all(|o| o.fits(picture.size, format))
+    }
+
+    fn copy(ctx: &VkContext, cmd: VkCommandBuffer, (from, from_at): (&OwnImage, [u32; 2]), (to, to_at): (&OwnImage, [u32; 2]), size: [u32; 2]) {
+        let corners = |at: [u32; 2]| {
+            [VkOffset3D { x: at[0] as i32, y: at[1] as i32, z: 0 }, VkOffset3D { x: (at[0] + size[0]) as i32, y: (at[1] + size[1]) as i32, z: 1 }]
+        };
+        let layers = VkImageSubresourceLayers::single(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0);
+        let region = VkImageCopy2 {
+            srcOffset: corners(from_at)[0],
+            dstOffset: corners(to_at)[0],
+            ..VkImageCopy2::whole(layers, layers, [size[0], size[1], 1])
+        };
+        // SAFETY: images of one format in GENERAL, the rectangle inside both.
+        unsafe { ctx.copy_image(cmd, (from.image, VK_IMAGE_LAYOUT_GENERAL), (to.image, VK_IMAGE_LAYOUT_GENERAL), &[region]) };
+    }
+
+    /// Takes the picture out of the window's `back`.
+    fn take(&self, ctx: &VkContext, cmd: VkCommandBuffer, back: &OwnImage) {
+        let first: Vec<_> = std::iter::once(&self.back).chain(&self.outs).filter_map(OwnImage::to_general).collect();
+        barrier(ctx, cmd, &first);
+        Self::copy(ctx, cmd, (back, self.at), (&self.back, [0, 0]), self.back.size);
+        barrier(ctx, cmd, &[]);
+    }
+
+    /// Puts the `k`th generated picture into the window-sized `out`, between the bars of `back`.
+    fn put(&self, ctx: &VkContext, cmd: VkCommandBuffer, k: usize, back: &OwnImage, out: &OwnImage) {
+        blit(ctx, cmd, (back.image, VK_IMAGE_LAYOUT_GENERAL), (out.image, VK_IMAGE_LAYOUT_GENERAL), out.size);
+        barrier(ctx, cmd, &[]);
+        Self::copy(ctx, cmd, (&self.outs[k], [0, 0]), (out, self.at), self.back.size);
+        barrier(ctx, cmd, &[]);
+    }
+}
+
 enum Backend {
     Ngx(Feature),
     Xe(xefg::Engine),
@@ -2769,11 +2850,11 @@ enum Backend {
 }
 
 impl Backend {
-    fn fits(&self, size: [u32; 2], picture: [u32; 2], format: VkFormat, render: [u32; 2], flags: u32, pq: bool) -> bool {
+    fn fits(&self, picture: [u32; 2], format: VkFormat, render: [u32; 2], flags: u32, pq: bool) -> bool {
         match self {
             Backend::Ngx(feature) => feature.fits(picture, format, render, pq),
             Backend::Xe(xe) => xe.fits(render, flags),
-            Backend::Fsr(fsr) => fsr.fits(size, format, render, pq),
+            Backend::Fsr(fsr) => fsr.fits(picture, format, render, pq),
         }
     }
 }
@@ -2867,13 +2948,13 @@ pub(crate) struct Generator {
     library: Option<&'static Library>,
     edge_guard: Option<edge_guard::Pipeline>,
     /// Apex NR's feature for the sizes of the last start, made beside the title's first screens.
-    ahead: Option<ahead::Made>,
     mode: Mode,
     backend: Option<Backend>,
     async_fsr: Option<AsyncFsr>,
     unsubmitted: bool,
     backbuffer: Option<OwnImage>,
     outputs: Vec<OwnImage>,
+    inner: Option<Inner>,
     /// Acquire semaphores, `frames` per presenter slot.
     acquire: Vec<VkSemaphore>,
     /// Signaled on `graphics_queue` when each recorded batch completes so the pacing thread can time presents
@@ -2950,13 +3031,13 @@ impl Generator {
             ctx,
             library,
             edge_guard: None,
-            ahead: library.filter(|_| mode == Mode::Apex).and_then(|library| ahead::start(ctx, library)),
             mode,
             backend: None,
             async_fsr,
             unsubmitted: false,
             backbuffer: None,
             outputs: Vec::new(),
+            inner: None,
             acquire,
             done_timeline,
             done_value: 0,
@@ -3111,11 +3192,11 @@ impl Generator {
         };
         let render = values.render;
         if self.mode == Mode::Xefg && (render.contains(&0) || (0..2).any(|i| render[i] > inputs.motion.size[i] || render[i] > inputs.depth.size[i])
-            || values.upscaler_flags & FFX_DISPLAY_RESOLUTION_MOTION_VECTORS != 0 && render != size) {
+            || values.upscaler_flags & FFX_DISPLAY_RESOLUTION_MOTION_VECTORS != 0 && render != picture.size) {
             once!(warn, ?render, motion = ?inputs.motion.size, depth = ?inputs.depth.size, "XeFG: incompatible motion and depth dimensions");
             return Ok(None);
         }
-        let fresh = match self.ready(size, picture.size, format, render, values.upscaler_flags, pq, surface.format) {
+        let fresh = match self.ready(size, picture, format, render, values.upscaler_flags, pq, surface.format) {
             Ok(Some(fresh)) => fresh,
             Ok(None) => return Ok(None),
             Err(VkError::Unsupported(why)) => {
@@ -3135,7 +3216,7 @@ impl Generator {
     }
 
     fn picture(&self, window: [u32; 2], picture: Option<[f32; 4]>) -> Picture {
-        let own = picture.filter(|_| matches!(self.mode, Mode::Full | Mode::Lite));
+        let own = picture.filter(|_| self.mode != Mode::Apex);
         own.map_or(Picture { at: [0, 0], size: window }, |p| Picture::new(p, window))
     }
 
@@ -3169,16 +3250,18 @@ impl Generator {
         true
     }
 
-    fn ready(&mut self, size: [u32; 2], picture: [u32; 2], format: VkFormat, render: [u32; 2], flags: u32, pq: bool, surface: VkFormat) -> Result<Option<bool>, VkError> {
+    fn ready(&mut self, size: [u32; 2], picture: Picture, format: VkFormat, render: [u32; 2], flags: u32, pq: bool, surface: VkFormat) -> Result<Option<bool>, VkError> {
         // Match the composer's attachment format for the two sampled XeFG inputs.
         // Generated storage images and capture files still use the library format.
         let scene = self.scene_format(surface).unwrap_or(format);
         let drawn_into = self.scene_format(surface).is_some();
         let outputs = if self.mode == Mode::Fsr { self.frames.max(1) } else { 1 };
+        let inner = matches!(self.mode, Mode::Fsr | Mode::Xefg) && picture.size != size;
         let images_fit = !self.unsubmitted
+            && if inner { self.inner.as_ref().is_some_and(|i| i.fits(picture, scene, format, outputs)) } else { self.inner.is_none() }
             && self.backbuffer.as_ref().is_some_and(|b| b.fits(size, scene))
             && self.outputs.len() == outputs && self.outputs.iter().all(|o| o.fits(size, format));
-        if images_fit && self.backend.as_ref().is_some_and(|b| b.fits(size, picture, format, render, flags, pq)) {
+        if images_fit && self.backend.as_ref().is_some_and(|b| b.fits(picture.size, format, render, flags, pq)) {
             return Ok(Some(false));
         }
         let replacing_images = !images_fit && (self.backbuffer.is_some() || !self.outputs.is_empty());
@@ -3197,11 +3280,11 @@ impl Generator {
         }
         self.backend = None;
         self.edge_guard = None;
-        let ahead = ahead::take(&mut self.ahead).filter(|f| f.fits(picture, format, render, pq));
         drain_retired();
         if !images_fit {
             self.backbuffer = None;
             self.outputs.clear();
+            self.inner = None;
             if self.defer_ngx(false) {
                 return Ok(None);
             }
@@ -3215,22 +3298,29 @@ impl Generator {
             for _ in 0..outputs {
                 self.outputs.push(OwnImage::new(self.ctx, size, format, usage | VK_IMAGE_USAGE_STORAGE_BIT | drawn, VK_IMAGE_ASPECT_COLOR_BIT, "generated frame").map_err(VkError::Unsupported)?);
             }
+            if inner {
+                tracing::info!(window = ?size, picture = ?picture.size, at = ?picture.at, "Frame generation: made for the picture alone, without the bars beside it");
+                let back = if self.mode == Mode::Xefg {
+                    xefg::scene_image(self.ctx, picture.size, scene, drawn_into)
+                } else {
+                    OwnImage::new(self.ctx, picture.size, format, usage, VK_IMAGE_ASPECT_COLOR_BIT, "picture copy")
+                };
+                let outs = (0..outputs)
+                    .map(|_| OwnImage::new(self.ctx, picture.size, format, usage | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, "generated picture"))
+                    .collect::<Result<Vec<_>, _>>();
+                self.inner = Some(Inner { at: picture.at, back: back.map_err(VkError::Unsupported)?, outs: outs.map_err(VkError::Unsupported)? });
+            }
         }
         self.unsubmitted = false;
         if self.defer_ngx(true) {
             return Ok(None);
         }
         self.backend = Some(match (self.mode, self.library) {
-            (Mode::Fsr, _) => Backend::Fsr(super::framegen::mfg::Engine::new(self.ctx, size, format, render, pq).map_err(VkError::Unsupported)?),
-            (_, Some(_)) if ahead.is_some() => Backend::Ngx(ahead.expect("asked above")),
+            (Mode::Fsr, _) => Backend::Fsr(super::framegen::mfg::Engine::new(self.ctx, picture.size, format, render, pq).map_err(VkError::Unsupported)?),
             (_, Some(library)) => {
-                let made = Feature::create(self.ctx, library, self.mode, picture, format, render, pq).map_err(VkError::Unsupported)?;
-                if self.mode == Mode::Apex {
-                    ahead::remember(picture, format, render, pq);
-                }
-                Backend::Ngx(made)
+                Backend::Ngx(Feature::create(self.ctx, library, self.mode, picture.size, format, render, pq).map_err(VkError::Unsupported)?)
             }
-            _ => Backend::Xe(xefg::Engine::new(self.ctx, size, (scene, drawn_into), format, render, flags, self.in_flight.len()).map_err(VkError::Unsupported)?),
+            _ => Backend::Xe(xefg::Engine::new(self.ctx, picture.size, (scene, drawn_into), format, render, flags, self.in_flight.len()).map_err(VkError::Unsupported)?),
         });
         use crate::settings::FsrMotion;
         let correction = crate::settings::settings().fsr_motion;
@@ -3471,14 +3561,20 @@ impl Generator {
             unsafe { ctx.copy_image(cmd, (from, VK_IMAGE_LAYOUT_GENERAL), (to, layout), &[region]) };
         };
         let ui = |k: usize| hud_layers.get(k).copied().flatten();
+        let inner = self.inner.as_ref();
+        if let Some(inner) = inner {
+            inner.take(ctx, cmd, back);
+        }
         let made = match backend {
             Backend::Fsr(engine) => {
-                let images: Vec<VkImage> = sources.iter().map(|s| s.image).collect();
+                let into: Vec<&OwnImage> = inner.map_or_else(|| sources.clone(), |i| i.outs.iter().take(sources.len()).collect());
+                let seen = inner.map_or(&*back, |i| &i.back);
+                let images: Vec<VkImage> = into.iter().map(|s| s.image).collect();
                 let frame = super::framegen::mfg::Frame {
                     depth: (g.inputs.depth.image, g.inputs.descriptions[0]),
                     motion: (g.inputs.motion.image, g.inputs.descriptions[1]),
                     values: g.values,
-                    back: back_image,
+                    back: seen.image,
                     outputs: &images,
                 };
                 pen.own(cmd, *b"FSRG", 0);
@@ -3495,12 +3591,17 @@ impl Generator {
                     && made == 1
                     && !g.values.reset
                     && generated.len() == 1
-                    && let Some(&out) = sources.first()
-                    && let Some(params) = edge_guard::Params::new(size, &g.inputs, &g.values)
+                    && let Some(&out) = into.first()
+                    && let Some(params) = edge_guard::Params::new(seen.size, &g.inputs, &g.values)
                 {
                     pen.own(cmd, *b"EDGE", 0);
-                    guard.record_frame(cmd, out, back, &g.inputs, params, g.title_frame);
+                    guard.record_frame(cmd, out, seen, &g.inputs, params, g.title_frame);
                     settle();
+                }
+                if let Some(inner) = inner {
+                    for (k, source) in sources.iter().enumerate().take(made) {
+                        inner.put(ctx, cmd, k, back, source);
+                    }
                 }
                 for (k, source) in sources.iter().take(made).enumerate() {
                     combine_hud(source, ui(k));
@@ -3515,8 +3616,12 @@ impl Generator {
                 // One output image serves every generated frame in turn.
                 let out = sources[0];
                 let mut made = 0;
-                if let Err(why) = xe.generate(cmd, &g, back, out, generated.len(), &pen, || {
+                let (seen, into) = inner.map_or((&*back, out), |i| (&i.back, &i.outs[0]));
+                if let Err(why) = xe.generate(cmd, &g, seen, into, generated.len(), &pen, || {
                     settle();
+                    if let Some(inner) = inner {
+                        inner.put(ctx, cmd, 0, back, out);
+                    }
                     if let Some(view) = ui(made) {
                         combine_hud(out, Some(view));
                         settle();
@@ -3604,7 +3709,7 @@ impl Generator {
         pen.close(v_done);
         async_fsr.last_done = v_done;
         if let Backend::Xe(xe) = backend {
-            xe.remember(slot, &g, back);
+            xe.remember(slot, &g, self.inner.as_mut().map_or(back, |i| &mut i.back));
         }
         if let Some(guard) = &mut self.edge_guard {
             guard.finish(slot, &g.inputs);
@@ -3670,16 +3775,22 @@ impl Generator {
             pen.rest(cmd);
             barrier(ctx, cmd, &[]);
         };
+        let inner = self.inner.as_ref();
+        if let Some(inner) = inner {
+            inner.take(ctx, cmd, back);
+        }
         let emit = |k: usize, image: VkImage, made: bool| emit_from(k, image, if made { out } else { &*back });
         let made = match &mut self.backend {
             Some(Backend::Fsr(engine)) => {
                 let sources: Vec<&OwnImage> = self.outputs.iter().take(generated.len().max(1)).collect();
-                let images: Vec<VkImage> = sources.iter().map(|s| s.image).collect();
+                let into: Vec<&OwnImage> = inner.map_or_else(|| sources.clone(), |i| i.outs.iter().take(sources.len()).collect());
+                let seen = inner.map_or(&*back, |i| &i.back);
+                let images: Vec<VkImage> = into.iter().map(|s| s.image).collect();
                 let frame = super::framegen::mfg::Frame {
                     depth: (g.inputs.depth.image, g.inputs.descriptions[0]),
                     motion: (g.inputs.motion.image, g.inputs.descriptions[1]),
                     values: g.values,
-                    back: back.image,
+                    back: seen.image,
                     outputs: &images,
                 };
                 pen.own(cmd, *b"FSRG", 0);
@@ -3696,12 +3807,19 @@ impl Generator {
                     && made == 1
                     && !g.values.reset
                     && generated.len() == 1
-                    && let Some(params) = edge_guard::Params::new(size, &g.inputs, &g.values)
+                    && let Some(params) = edge_guard::Params::new(seen.size, &g.inputs, &g.values)
                 {
                     pen.rest(cmd);
                     barrier(ctx, cmd, &[]);
                     pen.own(cmd, *b"EDGE", 0);
-                    guard.record_frame(cmd, out, back, &g.inputs, params, g.title_frame);
+                    guard.record_frame(cmd, into[0], seen, &g.inputs, params, g.title_frame);
+                }
+                if let Some(inner) = inner {
+                    pen.rest(cmd);
+                    barrier(ctx, cmd, &[]);
+                    for (k, source) in sources.iter().enumerate().take(made) {
+                        inner.put(ctx, cmd, k, back, source);
+                    }
                 }
                 for (k, &image) in generated.iter().enumerate() {
                     emit_from(k, image, sources.get(k).filter(|_| k < made).copied().unwrap_or(&*back));
@@ -3710,7 +3828,13 @@ impl Generator {
             }
             Some(Backend::Xe(xe)) => {
                 let mut made = 0;
-                if !generated.is_empty() && let Err(why) = xe.generate(cmd, &g, back, out, generated.len(), &pen, || {
+                let (seen, into) = inner.map_or((&*back, out), |i| (&i.back, &i.outs[0]));
+                if !generated.is_empty() && let Err(why) = xe.generate(cmd, &g, seen, into, generated.len(), &pen, || {
+                    if let Some(inner) = inner {
+                        pen.rest(cmd);
+                        barrier(ctx, cmd, &[]);
+                        inner.put(ctx, cmd, 0, back, out);
+                    }
                     emit(made, generated[made], true);
                     made += 1;
                 }) {
@@ -3742,7 +3866,7 @@ impl Generator {
         pen.rest(cmd);
         pen.close(g.title_frame);
         if let Some(Backend::Xe(xe)) = &mut self.backend {
-            xe.remember(slot, &g, back);
+            xe.remember(slot, &g, self.inner.as_mut().map_or(back, |i| &mut i.back));
         }
         if let Some(guard) = &mut self.edge_guard {
             guard.finish(slot, &g.inputs);
@@ -3928,7 +4052,6 @@ impl Generator {
 impl Drop for Generator {
     /// A generator dropped without `destroy` still ends its pacing thread.
     fn drop(&mut self) {
-        drop(ahead::take(&mut self.ahead));
         self.stop_pacing();
     }
 }
@@ -3991,6 +4114,7 @@ mod tests {
             spare: Duration::ZERO,
             stretches: false,
             due: later,
+            held: None,
         });
         pacer.wake.notify_one();
         let (done, ended) = std::sync::mpsc::channel();

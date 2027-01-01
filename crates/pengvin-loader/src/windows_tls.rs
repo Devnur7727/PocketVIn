@@ -57,6 +57,22 @@ pub(crate) fn offset() -> usize {
     OFFSET.load(Ordering::Acquire)
 }
 
+/// The title's block for this thread as mods look for it, in a slot of Windows' own array: that slot is ViceHook.dll's
+/// (`mods/vise/port/title_tls_slot.c`), and without it nothing happens.
+pub(crate) fn show_to_mods(block: Option<usize>) {
+    // SAFETY: names that end in zero; the module is never unloaded.
+    unsafe {
+        let module = winapi::GetModuleHandleA(c"ViceHook.dll".as_ptr().cast());
+        if module.is_null() {
+            return;
+        }
+        let show = winapi::GetProcAddress(module, c"pengvin_show_title_tls".as_ptr().cast());
+        if !show.is_null() {
+            std::mem::transmute::<*mut std::ffi::c_void, extern "C" fn(usize)>(show)(block.unwrap_or(0));
+        }
+    }
+}
+
 fn read_gs(at: usize) -> usize {
     let value: usize;
     // SAFETY: callers use the TEB self/static pointers or an allocated direct slot.

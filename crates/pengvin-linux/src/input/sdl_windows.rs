@@ -54,6 +54,7 @@ const BUTTONS: [(c_int, u32); 14] = [
 ];
 const GUIDE_BUTTON: c_int = 5;
 const TOUCHPAD_BUTTON: c_int = 20;
+const VALVE: u16 = 0x28de;
 
 /// How often SDL is asked which pads there are.
 const LIST_EVERY: Duration = Duration::from_millis(250);
@@ -137,6 +138,8 @@ pub(super) struct Read {
     pub family: Family,
     /// A Sony pad's Create went down with this read.
     pub create_pressed: bool,
+    /// One of Valve's: a Steam Controller, or the pad Steam shows for one.
+    pub steam: bool,
     pub name: Arc<str>,
 }
 
@@ -144,7 +147,7 @@ impl Read {
     pub(super) fn xbox(id: u64, state: ControllerState) -> Read {
         static NAME: OnceLock<Arc<str>> = OnceLock::new();
         let name = NAME.get_or_init(|| "XInput controller".into()).clone();
-        Read { id, state, family: Family::Xbox, create_pressed: false, name }
+        Read { id, state, family: Family::Xbox, create_pressed: false, steam: false, name }
     }
 }
 
@@ -155,6 +158,7 @@ struct Pad {
     family: Family,
     kind: Kind,
     usb: bool,
+    steam: bool,
     /// Its click is View, and Create a camera change, as on Linux.
     touchpad: bool,
     create_down: bool,
@@ -307,6 +311,7 @@ impl Api {
                 family,
                 kind,
                 usb,
+                steam: (self.vendor)(id) == VALVE,
                 touchpad: family == Family::PlayStation && (self.touchpads)(gamepad) > 0,
                 create_down: false,
                 rumble: None,
@@ -374,7 +379,7 @@ impl Sdl {
                     unsafe { (api.rumble)(pad.gamepad, levels.0, levels.1, RUMBLE_MS) };
                 }
                 let (state, create_pressed) = api.state(pad);
-                Read { id: u64::from(pad.id), state, family: pad.family, create_pressed, name: pad.name.clone() }
+                Read { id: u64::from(pad.id), state, family: pad.family, create_pressed, steam: pad.steam, name: pad.name.clone() }
             })
             .collect()
     }

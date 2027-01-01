@@ -180,7 +180,16 @@ pub(crate) const RETIRED: &[Retired] = &[
     Retired { key: "graphics.preset", now: Now::Computed(console_preset) },
     Retired { key: "title.fast_lighting", now: Now::Always(Lit::Bool(false)) },
     Retired { key: "display.advanced_graphics", now: Now::Always(Lit::Bool(true)) },
+    // One strength for all vibration and one for the triggers (Windows).
+    Retired { key: "input.adaptive_triggers", now: Now::Computed(adaptive_triggers) },
+    Retired { key: "input.steam_haptics", now: Now::Computed(|value, _| value.as_bool().map(|_| Vec::new())) },
+    Retired { key: "input.haptics_strength", now: Now::Computed(|value, _| (value.is_float() || value.is_integer()).then(Vec::new)) },
 ];
+
+/// Triggers that were switched off have no strength.
+fn adaptive_triggers(value: &Value, _: &Seen<'_>) -> Option<Vec<Assign>> {
+    Some(if value.as_bool()? { Vec::new() } else { vec![Assign::over("input.trigger_strength", 0.0)] })
+}
 
 /// The "console" preset was the title's pick for `title.console`: Series S on a Series S, else Series X.
 fn console_preset(value: &Value, seen: &Seen<'_>) -> Option<Vec<Assign>> {

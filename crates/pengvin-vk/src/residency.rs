@@ -175,6 +175,12 @@ impl HeapBudget {
         }
     }
 
+    /// Of a card one keeper divides: all that is made there goes by the same room, so little stays unused.
+    #[cfg(windows)]
+    pub(crate) fn divided(self, headroom: u64, reserve: u64) -> Self {
+        Self { headroom, reserve, ..self }
+    }
+
     pub fn least(self) -> u64 {
         (self.reserve / 2).max(2 * self.headroom)
     }

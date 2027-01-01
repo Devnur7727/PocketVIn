@@ -13,11 +13,11 @@ use crate::vk::VkError;
 use crate::vk::context::VkContext;
 use crate::vk::texture_heap::{BLOCK, Class, Load, MoveTo};
 
-switch!(TEXTURE_RETURN = "dev.gpu.texture_return", NvidiaAndNvk, Live,
+switch!(TEXTURE_RETURN = "dev.gpu.texture_return", NvidiaAndWindows, Live,
     "Textures that went to RAM while the card was full come back once it has room.");
-switch!(TEXTURE_COMPACT = "dev.gpu.texture_compact", NvidiaAndNvk, Live,
+switch!(TEXTURE_COMPACT = "dev.gpu.texture_compact", NvidiaAndWindows, Live,
     "Texture blocks left mostly empty are emptied into the others and given back while the card is short of memory.");
-switch!(TEXTURE_YIELD = "dev.gpu.texture_yield", NvidiaAndNvk, Live,
+switch!(TEXTURE_YIELD = "dev.gpu.texture_yield", NvidiaAndWindows, Live,
     "Textures leave the card when render targets and geometry have taken half of the room kept free.");
 
 const MIB: u64 = 1 << 20;
@@ -155,14 +155,14 @@ pub(super) fn card_heap(ctx: &VkContext) -> Option<u32> {
 
 impl Homes {
     fn pass(&mut self, front: &Front) -> bool {
-        let Some(room) = self.ctx.measured_heap(self.heap) else {
+        let Some(room) = self.ctx.texture_room(self.heap) else {
             return false;
         };
         let mut seen = self.look(front, room);
         if seen.short() && crate::vk::shared_targets::any() {
             let returned = crate::vk::shared_targets::return_unclaimed();
             self.done.targets_returned += returned;
-            if returned != 0 && let Some(room) = self.ctx.measured_heap(self.heap) {
+            if returned != 0 && let Some(room) = self.ctx.texture_room(self.heap) {
                 seen.free = room.free;
             }
         }

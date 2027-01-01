@@ -380,7 +380,8 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
             }
             shared::NEURAL_INTENSITY | shared::NEURAL_LOCAL_TONE | shared::NEURAL_LOCAL_STRUCTURE
             | shared::NEURAL_SKIN_STRUCTURE | shared::NEURAL_HISTORY_STRENGTH
-            | shared::PERF_HUD_ALPHA | shared::PERF_HUD_BACKGROUND | shared::PERF_HUD_SCALE | shared::HUD_SCALE | shared::LIGHT_BAR_BRIGHTNESS => {
+            | shared::PERF_HUD_ALPHA | shared::PERF_HUD_BACKGROUND | shared::PERF_HUD_SCALE | shared::HUD_SCALE | shared::LIGHT_BAR_BRIGHTNESS
+            | shared::RUMBLE_STRENGTH | shared::TRIGGER_STRENGTH => {
                 let steps = match entry.key.as_str() {
                     shared::PERF_HUD_ALPHA => Shape::Slider { min: 0.1, max: 1.0, step: 0.05 },
                     shared::PERF_HUD_BACKGROUND => Shape::Slider { min: 0.0, max: 1.0, step: 0.05 },
@@ -392,6 +393,11 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
                 match entry.key.as_str() {
                     shared::PERF_HUD_ALPHA => entry.help = en("Level default is 90% in Ultra, 100% otherwise."),
                     shared::PERF_HUD_BACKGROUND => entry.help = en("The figures stay as opaque as the overlay."),
+                    shared::RUMBLE_STRENGTH | shared::TRIGGER_STRENGTH => if let Shape::Choice { options, .. } = &mut entry.shape
+                        && let Some(none) = options.first_mut()
+                    {
+                        none.label = en("Off").into();
+                    },
                     _ => {}
                 }
             }

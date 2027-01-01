@@ -377,6 +377,15 @@ impl Driver {
         }
     }
 
+    /// An RX 6000 card with RADV. (Test) `PENGVIN_TEST_WATCH_RR=1`: this card is taken for one.
+    pub fn is_rdna2(&self, settings: &Settings, gpus: &[Gpu]) -> bool {
+        std::env::var_os("PENGVIN_TEST_WATCH_RR").is_some()
+            || self.family == Family::Radv
+                && self
+                    .card(settings, gpus)
+                    .is_some_and(|(vendor, device)| MenuFacts::resolve(vendor, device, "").rdna == Rdna::Rdna2)
+    }
+
     pub fn supports_ray_regeneration(&self, settings: &Settings, gpus: &[Gpu]) -> bool {
         self.family == Family::Radv
             && self
@@ -589,6 +598,10 @@ impl Driver {
             Family::Radv => {
                 set("RADV_EXPERIMENTAL", "transfer_queue".to_owned());
                 set("radv_gfx12_hiz_wa", "partial".to_owned());
+                #[cfg(windows)]
+                if let entry @ 1.. = super::driver_windows::entry(settings) {
+                    set(pengvin_core::gpu::ENTRY, entry.to_string());
+                }
                 // Our Windows driver's own switch: Linux compresses anyway. It acts on RX 9000 cards only.
                 if cfg!(windows) && settings.driver.memory_compression {
                     set("PV_GFX12_COMPRESS", "1".to_owned());

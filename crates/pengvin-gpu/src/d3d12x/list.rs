@@ -4483,6 +4483,8 @@ impl CommandList {
         let cmd = self.cmd;
         let [global, pass] = [self.compute_user[4], self.compute_user[5]];
         self.rest_begun();
+        // The bridge tells each of its passes.
+        let lent = self.pen.lent();
         let list = &mut *self;
         let retrace = trace.map(|trace| trace.map(|held| move || {
             list.compute_clobbered();
@@ -4498,6 +4500,7 @@ impl CommandList {
             list.emit_call(vk, cmd, call, programs, root.as_ref());
         }));
         let filtered = rr::record(cmd, global, pass, role, retrace);
+        drop(lent);
         if filtered {
             if role == Role::Resolving && crate::planar_mirror::is_active() {
                 let _ = crate::planar_mirror::composite_after_denoise(vk, cmd, global, pass, 18);

@@ -800,6 +800,9 @@ fn dispatch(command: Command) -> Result<ExitCode> {
             pengvin_win32::achievements::set_popups(handoff.settings.title.achievement_popups);
             pengvin_hle::modules::audio::sink::install_achievement_chime();
             shared_memory::SHARING_MIB.store(handoff.sharing_mib, std::sync::atomic::Ordering::Relaxed);
+            // What the title, its mods and the driver ask Windows to promise until the world stands: 23 GB measured.
+            #[cfg(windows)]
+            pengvin_linux::page_file::grow_ahead(24 << 30);
             if handoff.shaders_beside {
                 pengvin_gpu::d3d12x::filled_beside();
             }

@@ -121,6 +121,7 @@ pub fn load_is_over() {
     if OVER.swap(true, Ordering::AcqRel) {
         return;
     }
+    pengvin_vk::footprint::world_begins();
     let mut facts = KEPT.write().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     let kept = facts.len();
     for shard in &FOUND {

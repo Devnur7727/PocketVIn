@@ -103,14 +103,14 @@ fn small_allocations_share_one_chunk_backed_once_and_given_back_with_the_last() 
 }
 
 #[test]
-fn a_span_of_two_chunks_is_two_pools_on_windows() {
+fn a_chunk_is_four_pools_on_windows() {
     let pools = |mib: u64| pools_of(CHUNK, mib << 20).map(|(at, len)| ((at - CHUNK) >> 20, len >> 20)).collect::<Vec<_>>();
     assert_eq!(pools(8), [(0, 8)]);
-    assert_eq!(pools(64), [(0, 64)]);
-    assert_eq!(pools(256), [(0, 256)]);
     if cfg!(windows) {
-        assert_eq!(pools(128), [(0, 64), (64, 64)]);
-        assert_eq!(pools(174), [(0, 64), (64, 110)]);
+        assert_eq!(pools(64), [(0, 16), (16, 16), (32, 16), (48, 16)]);
+        assert_eq!(pools(174).len(), 10);
+        assert_eq!(pools(174).last(), Some(&(144, 30)));
+        assert_eq!(pools(256).iter().map(|pool| pool.1).sum::<u64>(), 256);
     } else {
         assert_eq!(pools(128), [(0, 128)]);
     }

@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::panic::Location;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use pengvin_core::diagnostics::gpu::Owner;
@@ -207,8 +207,55 @@ fn dll_freeing(device: usize, memory: u64) {
 /// Whether the driver takes what an allocation is worth to us.
 static RANKED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn driver_ranks() {
+pub(crate) fn driver_ranks(vendor: u32, device: u32) {
+    #[cfg(windows)]
+    CARD.get_or_init(|| (vendor, device));
     RANKED.store(true, Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+static CARD: OnceLock<(u32, u32)> = OnceLock::new();
+/// Card memory asked of the driver at this moment, by all threads.
+#[cfg(windows)]
+static UNDERWAY: AtomicU64 = AtomicU64::new(0);
+
+/// The one gate to the card's memory on Windows. A request over the limit is not refused there: Windows takes all of ours off the card
+/// until it fits, and every program stands still for 1 to 3 s (measured, 30 Dec). So what can as well live in the PC's memory is
+/// refused here when it would not fit, by Windows' own count at this moment and with what other threads ask for.
+#[cfg(windows)]
+struct Entry(u64);
+
+#[cfg(windows)]
+impl Entry {
+    /// `None`: no room.
+    fn ask(tag: Tag, bytes: u64) -> Option<Self> {
+        const SPARE: u64 = 16 << 20;
+        let underway = UNDERWAY.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        let entry = Self(bytes);
+        let Some(card) = CARD.get().and_then(|&(vendor, device)| pengvin_core::gpu::card_memory(vendor, device)).filter(|card| card.budget != 0)
+        else {
+            return Some(entry);
+        };
+        let room = card.budget.saturating_sub(card.used);
+        if room >= underway + SPARE {
+            return Some(entry);
+        }
+        let waits = matches!(tag.site, Site::TextureHeap | Site::PagerSlab);
+        static TIMES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+        let times = TIMES[usize::from(waits)].fetch_add(1, Ordering::Relaxed) + 1;
+        if times.is_power_of_two() {
+            tracing::info!(whose = %tag, kb = bytes >> 10, room_mb = room >> 20, underway_mb = underway >> 20, times, goes_to_ram = waits,
+                "card memory: a request beyond what Windows allows");
+        }
+        (!waits).then_some(entry)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Entry {
+    fn drop(&mut self) {
+        UNDERWAY.fetch_sub(self.0, Ordering::Relaxed);
+    }
 }
 
 /// Which goes into the PC's memory first when Windows' limit for the card is near: streamed textures. Ray tracing
@@ -221,6 +268,16 @@ unsafe extern "system" fn allocate(device: VkDevice, info: *const VkMemoryAlloca
     let Some(real) = REAL.get() else { return VK_ERROR_INITIALIZATION_FAILED };
     let res = if cfg!(windows) && RANKED.load(Ordering::Relaxed) {
         let asked = unsafe { &*info };
+        #[cfg(windows)]
+        let _entry = {
+            let local = asked.memoryTypeIndex < 32 && DEVICE_LOCAL_TYPES.load(Ordering::Relaxed) >> asked.memoryTypeIndex & 1 != 0;
+            let entry = local.then(|| Entry::ask(NEXT.get(), asked.allocationSize));
+            if matches!(entry, Some(None)) {
+                NEXT.set(Tag::of(Site::Untagged));
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            entry
+        };
         let ranked = VkMemoryPriorityAllocateInfoEXT {
             sType: VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT,
             pNext: asked.pNext,
@@ -256,6 +313,30 @@ unsafe extern "system" fn free(device: VkDevice, memory: VkDeviceMemory, host: *
         LEDGER.lock().unwrap_or_else(|e| e.into_inner()).gave(memory);
     }
     unsafe { (real.free)(device, memory, host) };
+}
+
+static WORLD: OnceLock<std::time::Instant> = OnceLock::new();
+
+/// The load is over: the first picture of the world is being made.
+pub fn world_begins() {
+    WORLD.get_or_init(std::time::Instant::now);
+}
+
+/// What the first pictures of the world will still ask of the card, all within a second: ray tracing structures and the upscaler's own
+/// images, measured at 480 MB and at 361 MB for a picture of 4K. Textures and models leave that free, as they fill the card during the load:
+/// without it Windows made room while everything stood still for 3 s (30 Dec).
+#[cfg(windows)]
+pub(crate) fn still_to_come() -> u64 {
+    const STRUCTURES: u64 = 512 << 20;
+    const UPSCALER_A_PIXEL: u64 = 48;
+    const AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+    if WORLD.get().is_some_and(|since| since.elapsed() > AFTER) {
+        return 0;
+    }
+    let (width, height) = crate::frame::output().unwrap_or_default();
+    let expected = STRUCTURES + u64::from(width) * u64::from(height) * UPSCALER_A_PIXEL;
+    let ledger = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
+    expected.saturating_sub(ledger.site(Site::Buffer) + ledger.site(Site::FrameGeneration))
 }
 
 /// What we hold on the card: render targets and other images, the title's memory, streamed textures.

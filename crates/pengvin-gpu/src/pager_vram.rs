@@ -53,13 +53,28 @@ pengvin_core::switch!(STREAMED_SHARE = "dev.gpu.streamed_share", NvidiaAndWindow
 pengvin_core::switch!(GEOMETRY_STAYS = "dev.gpu.geometry_stays", WindowsNotNvidia, Live,
     "Up to an eighth of the card stays with streamed models however full it is. Off, they are the first to leave.");
 
+pengvin_core::switch!(BLOCKS_KEPT = "dev.gpu.streamed_blocks_kept", WindowsNotNvidia, Live,
+    "Card memory of streamed models that stands empty is kept for the next ones, up to their share. Off, it goes back to Windows and is asked for again.");
+
 /// A block of the pager's backing, moved whole.
 pub const BLOCK: usize = 2 << 20;
 /// Card memory made at once.
 pub const SLAB: usize = 64 << 20;
 const BLOCKS_PER_SLAB: u32 = (SLAB / BLOCK) as u32;
+/// The most asked for in one piece: [`SLAB`] is made of these. Windows places each piece whole; on a nearly full card it moves others
+/// about until there is room for it, and every request of every program waits meanwhile.
+/// (Test) `PENGVIN_TEST_PAGER_PIECE=<MiB>`.
+fn piece() -> usize {
+    static ASKED: OnceLock<usize> = OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let asked = std::env::var("PENGVIN_TEST_PAGER_PIECE").ok().and_then(|mib| mib.parse::<usize>().ok()).map(|mib| mib << 20);
+        asked.unwrap_or(if cfg!(all(windows, not(test))) { 16 << 20 } else { SLAB }).clamp(BLOCK, SLAB) / BLOCK * BLOCK
+    })
+}
 const GROWTH: u64 = SLAB as u64;
 const REUSE_HEADROOM: u64 = 1 << 30;
+/// Empty blocks kept beyond those with models in them.
+const SPARE_KEPT: u64 = 128 << 20;
 const REUSE_LIMIT: u64 = 2 << 30;
 const SHORT_AT_MOST: Duration = Duration::from_secs(2);
 pub const SPARE_BLOCKS: usize = GROWTH as usize / BLOCK;
@@ -195,7 +210,10 @@ impl Budget {
         held: u64,
         waiting: u64,
         promote_reserve: u64,
+        bound: u64,
     ) {
+        let whole = sample;
+        let sample = heap.as_ref().map_or(sample, |heap| heap.sample(sample));
         let previous = self.sampled.replace(now);
         let recently_above = std::mem::take(&mut self.above_floor)
             && previous.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(200));
@@ -250,8 +268,8 @@ impl Budget {
         if gtt_tight
             && sample.gtt_total <= 16 << 30
             && gtt_free >= REUSE_HEADROOM
-            && sample.vram_total >= 11 << 30
-            && sample.evicted_vram == 0
+            && whole.vram_total >= 11 << 30
+            && whole.evicted_vram == 0
             && room >= REUSE_HEADROOM + GROWTH
             && heap.as_ref().is_some_and(|heap| heap.rdna == crate::vk::host::Rdna::Rdna2)
         {
@@ -260,12 +278,15 @@ impl Budget {
         self.retain = self.retain.max(heap.as_ref().map_or(0, |heap| held_empty().min(kept_whatever(heap))));
         self.short = if short { self.short.or(Some(now)) } else { None };
         let waited = self.short.is_some_and(|since| now.duration_since(since) >= SHORT_AT_MOST);
-        let keeps = (!waited && self.share != 0 && held <= self.share) || heap.as_ref().is_some_and(|heap| issued <= kept_whatever(heap));
+        // Beyond Windows' limit nothing is kept: empty blocks go at once, then the emptiest ones with their models, before Windows does it.
+        let beyond = heap.as_ref().map_or(0, |heap| heap.beyond);
+        let yields = beyond >= GROWTH;
+        let keeps = !yields && ((!waited && self.share != 0 && held <= self.share) || heap.as_ref().is_some_and(|heap| issued <= kept_whatever(heap)));
         let room = if starved { 0 } else { room };
         let preallocate = self.preallocation.limit(now, if gtt_tight { 0 } else { room });
         let place = self.placement.limit(now, if starved { 0 } else { placement_room });
         let place = place.min(room.max(if starved { 0 } else { restorable }));
-        self.pressure = if (urgent || evicting || starved_drain) && !keeps {
+        self.pressure = if (urgent || evicting || starved_drain || yields) && !keeps {
             Pressure::Drain
         } else if preallocate != 0 {
             self.ceiling += preallocate;
@@ -279,6 +300,11 @@ impl Budget {
         } else {
             Pressure::Tight
         };
+        // Windows looks for a new block's place while every program waits, seconds long on a full card (after WingVIn-Guano).
+        if BLOCKS_KEPT.on() && self.pressure != Pressure::Drain && !starved_drain && sample.evicted_vram == 0 && beyond == 0 {
+            // No more than a few, so that textures need not wait in RAM beside empty blocks.
+            self.retain = self.retain.max(target_share.min(bound + SPARE_KEPT));
+        }
         self.say(sample, seen, issued, restorable);
     }
 
@@ -510,7 +536,7 @@ impl Store {
     fn next_slab(&self) -> Option<usize> {
         let issued = self.issued + self.allocating;
         let room = self.budget.ceiling.saturating_sub(issued);
-        let bytes = (room.min(SLAB as u64) as usize / BLOCK) * BLOCK;
+        let bytes = (room.min(piece() as u64) as usize / BLOCK) * BLOCK;
         (bytes != 0 && self.budget.admits(issued + bytes as u64)).then_some(bytes)
     }
 
@@ -528,6 +554,7 @@ impl Store {
         } else {
             self.counts.no_memory += 1;
             self.budget.ceiling = self.issued;
+            self.budget.retain = 0;
             false
         }
     }
@@ -549,7 +576,8 @@ impl Store {
     }
 
     fn retained_bytes(&self) -> u64 {
-        if self.budget.retain != 0 && self.budget.admits(self.issued) {
+        let fresh = self.budget.sampled.is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        if self.budget.retain != 0 && if BLOCKS_KEPT.on() { fresh } else { self.budget.admits(self.issued) } {
             self.budget.retain
         } else {
             0
@@ -875,6 +903,7 @@ pub fn refresh_budget(pager_card: bool) -> Pressure {
         use pengvin_core::diagnostics::perf::shared::Gauge;
         pengvin_core::diagnostics::perf::title::gauge(Gauge::PagerBytes, s.counts.slab_bytes);
         pengvin_core::diagnostics::perf::title::gauge(Gauge::PagerSkips, s.counts.budget_skips);
+        let bound = s.bound.len() as u64 * BLOCK as u64;
         s.budget.update(
             Instant::now(),
             sample,
@@ -885,6 +914,7 @@ pub fn refresh_budget(pager_card: bool) -> Pressure {
             s.counts.slab_bytes,
             waiting,
             promote_reserve,
+            bound,
         );
         if s.budget.pressure != Pressure::Drain {
             s.draining_slab = None;
@@ -1149,6 +1179,12 @@ pub fn release_free_slabs(keep: usize, most: usize) -> usize {
         crate::um::free_card_memory_for_keep_cpu(memory);
     }
     gone.len()
+}
+
+/// The empty slabs kept for the next models too: something else on the card needs their room now.
+pub fn release_kept_slabs() -> usize {
+    store(|s| s.budget.retain = 0);
+    release_free_slabs(0, usize::MAX)
 }
 
 /// Card memory of a block unbound, given back once the card is done with it.

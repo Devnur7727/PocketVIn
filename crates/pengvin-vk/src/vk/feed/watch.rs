@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "kernel: needs userfaultfd SIGBUS write protection"]
+    #[cfg_attr(unix, ignore = "kernel: needs userfaultfd SIGBUS write protection")]
     fn an_every_watch_lists_the_pages_written_after_a_reset() {
         let _serial = serial_watch_tests();
         let at = reserve(0);
@@ -355,11 +355,25 @@ mod tests {
         check_mixed_run(true, Faults::Afforded);
     }
 
+    #[cfg(unix)]
+    fn ram_store(bytes: usize) -> pengvin_linux::mem::Store {
+        pengvin_linux::mem::ram(bytes, false).unwrap()
+    }
+
+    /// Its section stays open for the rest of the test.
+    #[cfg(windows)]
+    fn ram_store(bytes: usize) -> pengvin_linux::mem::Store {
+        use pengvin_linux::mem::{Kind, Pages, store};
+        let section = std::mem::ManuallyDrop::new(crate::vk::backing::anonymous(bytes as u64).unwrap());
+        let (fd, grain) = (crate::vk::backing::raw(&section), bytes.next_power_of_two());
+        store(Pages { kind: Kind::Ram, fd, ours: false, bytes, grain, offsets: vec![Some(0)], whole: false, window: true, homed: false }).unwrap()
+    }
+
     fn check_mixed_run(async_write_back: bool, store_mode: Faults) {
         use pengvin_linux::mem::{self, Access, Owner, Place};
 
         let at = mem::reserve(Place::Anywhere, 2 * PAGE, 2 * PAGE, Owner::Title).unwrap();
-        let store = mem::ram(2 * PAGE, false).unwrap();
+        let store = ram_store(2 * PAGE);
         let second = at + PAGE;
         mem::transact(|table| table.split(at..second)).unwrap();
         mem::map(at, PAGE, store, 0, Access::ReadWrite).unwrap();

@@ -186,6 +186,7 @@ struct Seen {
 pub struct Controllers {
     pads: Vec<sdl::Read>,
     seen: Vec<Seen>,
+    focused: bool,
 }
 
 fn xinput_pads() -> Vec<sdl::Read> {
@@ -211,6 +212,7 @@ fn xinput_rumble(id: u64, low: u16, high: u16) {
 impl Controllers {
     /// Every pad there is; at rest while the window is not in front.
     pub fn connected(&mut self, focused: bool) -> Vec<(u64, ControllerState)> {
+        self.focused = focused;
         self.pads = sdl::read().unwrap_or_else(xinput_pads);
         self.seen.retain(|seen| self.pads.iter().any(|pad| pad.id == seen.id));
         for pad in &self.pads {
@@ -244,8 +246,13 @@ impl Controllers {
         true
     }
 
-    pub fn steam_grips(&self, _seats: &[Option<u64>], _strength: f32) -> Option<u64> {
-        None
+    /// The pad whose vibration goes to the grips of a Steam Controller as sound: the only one that Steam or SDL shows of
+    /// such a controller, while it is played with. [`steam::grips`] looks for the controller itself.
+    pub fn steam_grips(&self, seats: &[Option<u64>], strength: f32) -> Option<u64> {
+        let mut candidates = self.pads.iter().filter(|pad| pad.steam);
+        let pad = candidates.next().map(|pad| pad.id).filter(|id| self.focused && candidates.next().is_none() && seats.contains(&Some(*id)));
+        let playing = steam::grips::route(pad.map(|_| 0), strength);
+        pad.filter(|_| playing)
     }
 
     fn pad(&self, id: u64) -> Option<&sdl::Read> {
@@ -331,6 +338,7 @@ pub mod pad {
     use std::path::{Path, PathBuf};
 
     use super::report::Output;
+    pub(super) use super::steam::steam_grip_clients;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Kind {
@@ -442,6 +450,7 @@ pub mod pad {
 
     /// Lets go of every motor and trigger as the program ends.
     pub fn stop_active_hid_rumble() {
+        super::steam::grips::stop();
         super::sdl::let_go();
         for id in 1..=4 {
             super::xinput_rumble(id, 0, 0);
@@ -451,21 +460,5 @@ pub mod pad {
 
 pub use sdl::audio;
 
-pub mod steam {
-    /// The 2026 Steam Controller's grips take sound over Linux's raw HID; here Steam gives plain rumble.
-    pub mod grips {
-        pub fn set_motors(_levels: (u16, u16)) {}
-
-        pub fn enabled() -> bool {
-            false
-        }
-
-        pub fn set_enabled(_on: bool) {}
-
-        pub fn capturing() -> bool {
-            false
-        }
-
-        pub fn submit(_left: &[f32], _right: &[f32]) {}
-    }
-}
+#[path = "input/steam_windows.rs"]
+pub mod steam;

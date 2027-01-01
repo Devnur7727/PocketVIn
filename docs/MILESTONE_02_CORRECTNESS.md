@@ -1,6 +1,6 @@
 # Milestone 2 — Correctness & Architectural Stabilization Report
 
-> Branch: `handheld/core-engine` (synced through WingVIn `v0.1.21` `602a0a2` on top of `794fe83`; last double-green CI [`52701202972`](https://github.com/Devnur7727/PocketVIn/actions/runs/52701202972) at `b7b9ed9` covered `allocated_bytes` and the concurrent stress test).
+> Branch: `handheld/core-engine` (synced core **WingVIn `v0.1.22`** `a26a45f` on top of `9d8c8c9`; last double-green CI [`52834587684`](https://github.com/Devnur7727/PocketVIn/actions/runs/52834587684) at `9d8c8c9` verified `v0.1.21` sync, `allocated_bytes`, concurrent stress test, `handheld_low_tests`, `ProfileMode::Off`, and Linux `host::tests`).
 
 ## Correctness Issue Register
 

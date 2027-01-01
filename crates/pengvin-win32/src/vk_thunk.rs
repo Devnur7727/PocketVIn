@@ -862,16 +862,6 @@ pub unsafe extern "win64" fn vkGetDeviceProcAddr_win64(
 
 static NATIVE_CREATE_COMPUTE: AtomicUsize = AtomicUsize::new(0);
 
-/// `vkCreateComputePipelines` with the shaders kept on disk, for a DLL that got `native` from Windows itself.
-#[cfg(windows)]
-pub(crate) fn kept_compute_pipelines(native: usize) -> usize {
-    if let Some(vk) = native_vk() {
-        let _ = DEVICE_GDPA.compare_exchange(0, vk.gdpa as usize, Ordering::AcqRel, Ordering::Acquire);
-    }
-    let _ = NATIVE_CREATE_COMPUTE.compare_exchange(0, native, Ordering::AcqRel, Ordering::Acquire);
-    create_compute_pipelines_named as *const () as usize
-}
-
 /// `vkCreateComputePipelines` for a DLL we host, naming what it makes in a recording: its dispatches run
 /// in the title's lists, where they would read as a bare `dispatch`.
 unsafe extern "win64" fn create_compute_pipelines_named(
@@ -886,24 +876,8 @@ unsafe extern "win64" fn create_compute_pipelines_named(
     static MADE: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: stored from the driver's `vkCreateComputePipelines` before this is handed out.
     let native: Native = unsafe { std::mem::transmute(NATIVE_CREATE_COMPUTE.load(Ordering::Acquire)) };
-    // Mesa keeps finished shaders in files of its own on Linux only. Ours goes before a cache of the DLL's: Apex NR hands
-    // one over and never writes it to a file.
-    #[cfg(windows)]
-    let kept = match DEVICE_GDPA.load(Ordering::Acquire) {
-        gdpa if gdpa != 0 => {
-            // SAFETY: `DEVICE_GDPA` holds the driver's `vkGetDeviceProcAddr`; `device` is the DLL's live device, ours.
-            unsafe { crate::hosted_pipelines::cache(device, std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const c_char) -> *const c_void>(gdpa)) }
-        }
-        _ => None,
-    };
-    #[cfg(not(windows))]
-    let kept: Option<u64> = None;
     // SAFETY: the DLL's arguments, the allocator dropped as `Allocator` drops it for every create.
-    let result = unsafe { native(device, kept.unwrap_or(cache), count, infos, std::ptr::null(), pipelines) };
-    #[cfg(windows)]
-    if result == 0 && kept.is_some() {
-        crate::hosted_pipelines::made();
-    }
+    let result = unsafe { native(device, cache, count, infos, std::ptr::null(), pipelines) };
     if !pipelines.is_null() {
         for k in 0..count as usize {
             // SAFETY: the driver wrote `count` handles, a failed one as null.

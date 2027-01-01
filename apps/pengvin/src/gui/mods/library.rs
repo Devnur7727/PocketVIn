@@ -109,9 +109,13 @@ fn inspect(file: File, path: &Path) -> Result<(&'static str, Metadata)> {
             _ => None,
         }).collect();
     let has = |wanted: &[&str]| names.iter().any(|name| wanted.contains(&name.as_str()));
+    let needs: Vec<String> = pe.imports().context("Not a mod the title can load.")?.flatten()
+        .map(|i| String::from_utf8_lossy(i.library()).to_ascii_lowercase()).collect();
     let label = match APIS.iter().find(|(entries, _)| has(entries)) {
         Some(&(_, label)) => label,
         None if has(&LEGACY) => bail!("Built for an old WingVIn and will not load."),
+        None if !mods::library_name::is_loader(path)
+            && mods::library_name::alone(&names, needs.iter().map(String::as_str)) => "Windows Mod",
         None => bail!("Not a mod the title can load."),
     };
     // A PE section name holds 8 bytes: the linker cuts `.pengvin.mod` to `.pengvin`.
@@ -248,6 +252,166 @@ fn entry(root: &Path, item: ModFile, records: &[LastLoad]) -> Entry {
     Entry { file: file.into(), label, meta, problem, enabled: item.enabled, switchable, last, kerosene, readme, data, network, removable, icon, id, settings }
 }
 
+/// Parses the filename of a plugin VISE loads (`Foo.asi`, `Foo.dll`, or either with `.disabled`) into
+/// `(stem, active_name, enabled)`. Ignores VISE's own built-in compatibility marker shims.
+#[cfg(windows)]
+fn parse_vise_plugin_name(name: &str) -> Option<(String, String, bool)> {
+    let (active, enabled) = match name.strip_suffix(".disabled") {
+        Some(base) => (base, false),
+        None => (name, true),
+    };
+    let stem = active
+        .len()
+        .checked_sub(4)
+        .filter(|&n| n > 0 && active.is_char_boundary(n) && [".asi", ".dll"].iter().any(|ext| active[n..].eq_ignore_ascii_case(ext)))
+        .map(|n| &active[..n])?;
+    if super::import::is_builtin_vise_shim(active) || active.eq_ignore_ascii_case("ViceHook.dll") {
+        return None;
+    }
+    Some((stem.to_owned(), active.to_owned(), enabled))
+}
+
+/// What VISE loads `path` as, or why not. `None` for a `.dll` that VISE leaves alone: it takes those made for ViceHook.
+#[cfg(windows)]
+fn vise_plugin_kind(path: &Path, active: &str) -> Option<Result<super::import::AsiKind>> {
+    let kind = super::import::inspect_asi_pe(path);
+    (!active.to_ascii_lowercase().ends_with(".dll")
+        || matches!(kind, Ok(super::import::AsiKind::ViceHook)) && !mods::library_name::is_mod(path))
+    .then_some(kind)
+}
+
+#[cfg(windows)]
+fn vise_plugin_entries(root: &Path, vise_enabled: bool) -> Vec<Entry> {
+    let plugins_dir = root.to_owned();
+    let Ok(read_dir) = std::fs::read_dir(&plugins_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in read_dir.flatten() {
+        let path = item.path();
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        if name.starts_with('.') || name.chars().any(char::is_control) {
+            continue;
+        }
+        let Some((stem, active, enabled)) = parse_vise_plugin_name(name) else { continue };
+        let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else { continue };
+
+        let Some(kind) = vise_plugin_kind(&path, &active) else { continue };
+
+        let other = if enabled {
+            plugins_dir.join(format!("{active}.disabled"))
+        } else {
+            plugins_dir.join(&active)
+        };
+        let conflict = other.symlink_metadata().is_ok();
+
+        let (label, mut problem, author, desc) = match kind {
+            Ok(super::import::AsiKind::Vise) => (
+                "VISE Plugin",
+                String::new(),
+                if vise_enabled { "VISE plugin" } else { "VISE plugin (enable VISE)" },
+                "Loaded by VISE.",
+            ),
+            Ok(super::import::AsiKind::ViceHook) => (
+                "ViceHook Plugin",
+                String::new(),
+                if vise_enabled { "ViceHook · VISE" } else { "ViceHook · enable VISE" },
+                "Made for ViceHook, loaded by VISE.",
+            ),
+            Ok(super::import::AsiKind::Shvi) => (
+                "ScriptHookVI Plugin",
+                String::new(),
+                if vise_enabled { "ScriptHookVI · VISE" } else { "ScriptHookVI · enable VISE" },
+                "Made for ScriptHookVI, loaded by VISE.",
+            ),
+            Err(why) => ("Check file", why.to_string(), "VISE plugin", ""),
+        };
+
+        let mut switchable = enabled || problem.is_empty();
+        if conflict {
+            problem = en("The other file name is already in use. Resolve the conflict in the mods folder.").to_owned();
+            switchable = false;
+        }
+
+        let readme = super::import::vise_plugin_readme(&super::import::vise_data_dir(root), &stem);
+        let mut description = desc.to_owned();
+        if !vise_enabled && problem.is_empty() {
+            if !description.is_empty() {
+                description.push(' ');
+            }
+            description.push_str("Enable VISE in the Mods list to load this plugin.");
+        }
+
+        out.push(Entry {
+            file: relative.to_owned(),
+            label,
+            meta: Metadata {
+                name: stem.clone(),
+                author: author.to_owned(),
+                version: String::new(),
+                description,
+            },
+            problem,
+            enabled,
+            switchable,
+            readme,
+            data: Some(plugins_dir.clone()),
+            id: format!("vise-plugin:{}", stem.to_ascii_lowercase()),
+            ..Entry::default()
+        });
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn vise_plugin_entries(_root: &Path, _vise_enabled: bool) -> Vec<Entry> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn toggle_vise_plugin(root: &Path, relative: &str, enable: bool) -> Result<Option<PathBuf>> {
+    let rel_path = Path::new(relative);
+    if rel_path.parent() != Some(Path::new("")) {
+        return Ok(None);
+    }
+    let Some(name) = rel_path.file_name().and_then(|s| s.to_str()) else {
+        return Ok(None);
+    };
+    if name.starts_with('.') || name.chars().any(char::is_control) {
+        return Ok(None);
+    }
+    let Some((_stem, active, currently_enabled)) = parse_vise_plugin_name(name) else {
+        return Ok(None);
+    };
+    let plugins_dir = root.to_owned();
+    let source = plugins_dir.join(name);
+    if vise_plugin_kind(&source, &active).is_none() {
+        return Ok(None);
+    }
+    let meta = source
+        .symlink_metadata()
+        .context(en("The mod list changed, so refresh it."))?;
+    ensure!(!meta.file_type().is_symlink() && meta.file_type().is_file(), en("The mod list changed, so refresh it."));
+    ensure!(currently_enabled != enable, en("The mod list changed, so refresh it."));
+    let target = if enable {
+        plugins_dir.join(&active)
+    } else {
+        plugins_dir.join(format!("{active}.disabled"))
+    };
+    ensure!(target.symlink_metadata().is_err(), "A mod with this name is already there.");
+    std::fs::rename(&source, &target)?;
+    Ok(Some(target))
+}
+
+#[cfg(not(windows))]
+fn toggle_vise_plugin(_root: &Path, _relative: &str, _enable: bool) -> Result<Option<PathBuf>> {
+    Ok(None)
+}
+
 #[derive(Default)]
 pub(super) struct Listing {
     pub entries: Vec<Entry>,
@@ -256,8 +420,19 @@ pub(super) struct Listing {
 
 pub(super) fn list(root: &Path) -> Result<Listing> {
     let inventory = mods::inventory(root)?;
+    let vise_enabled = inventory.iter().any(|item| item.mod_id.as_deref() == Some("vise") && item.enabled);
+    #[cfg(windows)]
+    if vise_enabled {
+        mods::installers::show_vise(root);
+    }
     let records = mods::last_loads(root);
-    let mut entries: Vec<_> = inventory.into_iter().map(|item| entry(root, item, &records)).collect();
+    let plugins = vise_plugin_entries(root, vise_enabled);
+    let mut entries: Vec<_> = inventory
+        .into_iter()
+        .filter(|item| !plugins.iter().any(|plugin| item.path.strip_prefix(root).is_ok_and(|file| file == Path::new(&plugin.file))))
+        .map(|item| entry(root, item, &records))
+        .collect();
+    entries.extend(plugins);
     entries.sort_by_cached_key(|e| e.file.to_lowercase());
     Ok(Listing { entries, problem: String::new() })
 }
@@ -282,6 +457,9 @@ pub(super) fn inspect_file(root: &Path, relative: &str) -> Result<(&'static str,
 }
 
 pub(super) fn toggle(root: &Path, relative: &str, enable: bool) -> Result<PathBuf> {
+    if let Some(target) = toggle_vise_plugin(root, relative, enable)? {
+        return Ok(target);
+    }
     // Re-discover at click time. Never build a path directly from a UI string or stale profile.
     let item = rediscover(root, relative, |item| item.enabled != enable)?;
     let mod_id = item.mod_id.as_deref().context(en("Rename this file in the file manager."))?;
@@ -337,7 +515,12 @@ pub(crate) fn keep_one_kerosene(root: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
-pub(super) fn import(root: &Path, source: &Path) -> Result<PathBuf> {
+/// Validates a native WingVIn library (`.dll` / `.so`) without loading it.
+pub(super) fn inspect_native_file(path: &Path) -> Result<(&'static str, Metadata)> {
+    inspect(regular(path)?, path)
+}
+
+pub(super) fn import_native(root: &Path, source: &Path) -> Result<PathBuf> {
     let name = source.file_name().and_then(|v| v.to_str()).context(en("Invalid mod name."))?;
     ensure!(!name.starts_with('.') && !name.chars().any(char::is_control), en("Choose a visible mod file."));
     ensure!(source.extension().and_then(|v| v.to_str()) == Some(mods::library_name::EXT), "{}",
@@ -352,6 +535,9 @@ pub(super) fn import(root: &Path, source: &Path) -> Result<PathBuf> {
     let copied = io::copy(&mut input.take(MAX_SIZE + 1), &mut tmp)?;
     ensure!(copied == size && copied <= MAX_SIZE, en("File changed during import."));
     inspect(tmp.reopen()?, &active)?;
-    tmp.persist_noclobber(&disabled).context(en("A copy of this mod is already installed."))?;
-    Ok(disabled)
+    ensure!(disabled.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound), en("A copy of this mod is already installed."));
+    // What needs no loader is on once it is in the folder.
+    let placed = if mods::library_name::has_entry(source) { disabled } else { active };
+    tmp.persist_noclobber(&placed).context(en("A copy of this mod is already installed."))?;
+    Ok(placed)
 }

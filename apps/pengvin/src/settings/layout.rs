@@ -51,10 +51,9 @@ pub fn graphics(group: &str) -> bool {
 use Applies::{Live, NextLaunch};
 use Ui::{Both, Hidden, Launcher};
 
-/// What does nothing on Windows: Linux's window systems, overlay, driver and memory limits, NVIDIA's
-/// components built with Linux tools, and the DualSense's own parts (pads are read through XInput).
+/// What does nothing on Windows: Linux's window systems, overlay, driver and memory limits, and NVIDIA's
+/// components built with Linux tools.
 const LINUX: &[&str] = &[
-    "audio.controller_speaker",
     "display.dlss_preset",
     "display.hud",
     "display.hud_config",
@@ -63,15 +62,7 @@ const LINUX: &[&str] = &[
     "display.refresh_slots",
     "display.window_system",
     "driver.vulkan",
-    "input.adaptive_triggers",
-    "input.haptics_strength",
-    "input.light_bar_brightness",
-    "input.light_bar_color",
-    "input.light_bar_level",
     "input.mark_key",
-    "input.nintendo_by_label",
-    "input.steam_haptics",
-    "input.trigger_strength",
     "run.memory_max",
     "run.swap_max",
     // Always beside the program here: `Settings::keep_portable_paths`.
@@ -309,11 +300,12 @@ rows! {
             "input.mouse_capture" Hidden NextLaunch,
         ],
         "Controller": [
-            "input.adaptive_triggers" Both Live,
-            "input.trigger_strength" Both Live,
             "input.rumble_strength" Both Live,
-            "input.steam_haptics" Both Live,
-            "input.haptics_strength" Both Live,
+            "input.full_vibration" Both Live,
+            "input.trigger_strength" Both Live,
+            "input.adaptive_triggers" Hidden Live,
+            "input.steam_haptics" Hidden Live,
+            "input.haptics_strength" Hidden Live,
             "audio.controller_speaker" Both Live,
             "input.light_bar_color" Both Live,
             "input.light_bar_level" Both Live,

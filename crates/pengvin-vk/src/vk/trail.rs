@@ -267,7 +267,8 @@ thread_local! {
     static LENT: Cell<*const Strokes> = const { Cell::new(std::ptr::null()) };
 }
 
-struct Lent(*const Strokes);
+/// While it lives, [`within`] on this thread notes into the pen it came from, which outlives it.
+pub struct Lent(*const Strokes);
 
 impl Drop for Lent {
     fn drop(&mut self) {
@@ -369,11 +370,14 @@ impl Pen {
 
     #[inline]
     pub fn lend<R>(&self, record: impl FnOnce() -> R) -> R {
-        let _lent = self
-            .0
-            .as_deref()
-            .map(|strokes| Lent(LENT.replace(std::ptr::from_ref(strokes))));
+        let _lent = self.lent();
         record()
+    }
+
+    /// [`Self::lend`] for a record that needs the list itself too.
+    #[inline]
+    pub fn lent(&self) -> Option<Lent> {
+        self.0.as_deref().map(|strokes| Lent(LENT.replace(std::ptr::from_ref(strokes))))
     }
 
     #[inline]

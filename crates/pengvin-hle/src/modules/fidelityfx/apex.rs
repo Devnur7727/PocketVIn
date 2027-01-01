@@ -33,10 +33,6 @@ fn attach_native(path: &Path) -> Result<(), String> {
     if module.is_null() {
         return Err(format!("{} does not load: {}", path.display(), std::io::Error::last_os_error()));
     }
-    // SAFETY: just loaded, nothing of it called yet.
-    if !unsafe { win::apex_shaders::keep(module as usize) } {
-        tracing::warn!("Apex NR's shaders are not kept: it compiles them at each start");
-    }
     // SAFETY: `module` is loaded, the names end with NUL.
     unsafe {
         apex::install(|name| {

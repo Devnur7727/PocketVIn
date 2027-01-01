@@ -20,6 +20,11 @@ unsafe extern "system" {
     fn RegCloseKey(key: isize) -> i32;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleExW(flags: u32, name: *const u16, out: *mut isize) -> i32;
+}
+
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn RtlGetNtVersionNumbers(major: *mut u32, minor: *mut u32, build: *mut u32);
@@ -117,6 +122,42 @@ pub(super) fn leave_out() {
             tracing::warn!(name, older, "another program's overlay is left out of the game");
         }
     });
+}
+
+static RESHADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// ReShade takes its hooks out as the last instance goes, while other threads are inside them: the program then ends
+/// with a fault in no module. An instance here may be a short look at the cards, so what came stays.
+pub(super) fn keep_loaded() {
+    const PIN: u32 = 1;
+    let name = pengvin_linux::winapi::to_wide("ReShade64.dll");
+    let mut module = 0;
+    // SAFETY: a zero-ended name; the module is only kept from being unloaded.
+    if unsafe { GetModuleHandleExW(PIN, name.as_ptr(), &mut module) } != 0 {
+        RESHADE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// An image the driver made by a private call is told by the usual one too: ReShade keeps a book of the images it saw made,
+/// and falls over one it does not find there. Our driver on Windows gives that very image back.
+pub(super) fn tell_of_image(ctx: &super::VkContext, info: &super::ffi::VkImageCreateInfo, image: super::ffi::VkImage) {
+    #[repr(C)]
+    struct Made {
+        kind: u32,
+        next: *const std::ffi::c_void,
+        image: super::ffi::VkImage,
+    }
+    if !RESHADE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let made = Made { kind: 0x5056_4d01, next: std::ptr::null(), image };
+    let told = super::ffi::VkImageCreateInfo { pNext: (&raw const made).cast(), ..*info };
+    let mut same = super::ffi::VK_NULL_HANDLE;
+    // SAFETY: `made` outlives the call; the driver makes nothing new.
+    let result = unsafe { (ctx.dev.create_image)(ctx.device, &told, std::ptr::null(), &mut same) };
+    if result != super::ffi::VK_SUCCESS || same != image {
+        tracing::warn!(result, "ReShade does not know a picture the driver made");
+    }
 }
 
 #[cfg(test)]

@@ -2860,7 +2860,9 @@ fn ensure_reaching_urgent(
         (id, image_desc, place, by_level, alias_primary, alias_twin, paired, sib_descs, sib_twin_descs, sharing)
     };
     let apart = backend::get()?.ctx.host().pairs_shadows_apart();
-    let storage = shadow_storage(&image_desc, if apart { &[] } else { &sib_descs }, apart);
+    // Our AMD driver pairs D16 only: there the whole group stays together, as where it lies in the title's memory.
+    let screens = apart && !backend::get()?.ctx.host().pairs_shadows_off_the_title();
+    let storage = shadow_storage(&image_desc, if screens { &[] } else { &sib_descs }, screens);
     let (paired, alias_primary) = match (apart, &storage) {
         (true, Some(_)) => (paired.or_else(|| alias_primary.clone()), alias_primary),
         (true, None) => (None, alias_primary.or(paired)),

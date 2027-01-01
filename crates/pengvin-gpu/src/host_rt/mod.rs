@@ -663,7 +663,8 @@ struct Compacted {
     to: Arc<OwnedAs>,
     /// The list with the copy went to the card. One the title drops leaves `to` unwritten.
     sent: Arc<AtomicBool>,
-    list: Arc<()>,
+    /// Gone once the card is done with that list. One list holds many copies, so none of them may keep it alive.
+    list: Weak<()>,
     /// Only moved out of a thin slab, at the size it had.
     whole: bool,
 }
@@ -2516,7 +2517,7 @@ impl HostRtEngine {
 
     /// The card is done with these copies, so nothing recorded or sent from here on has to wait for them.
     fn take_compacted(&mut self, pinned: &mut PinnedResources) {
-        let done: Vec<_> = self.compacted.extract_if(.., |c| Arc::strong_count(&c.list) == 1).collect();
+        let done: Vec<_> = self.compacted.extract_if(.., |c| c.list.strong_count() == 0).collect();
         for Compacted { va, from, to, sent, whole, .. } in done {
             let Some(from) = from.upgrade() else { continue };
             let Some(e) = self.blases.get(&va).filter(|e| (whole || !e.left) && Arc::ptr_eq(&e.as_obj, &from)) else { continue };
@@ -2601,7 +2602,7 @@ impl HostRtEngine {
             unsafe { cmd_copy(cmd, &copy_info(src.handle, dst.handle, VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR)) };
             pinned.push_as(src);
             pinned.push_as(Arc::clone(&dst));
-            let (sent, list) = (Arc::clone(&sent), Arc::clone(&list));
+            let (sent, list) = (Arc::clone(&sent), Arc::downgrade(&list));
             self.compacted.push(Compacted { va: next.va, from: next.structure, to: dst, sent, list, whole: false });
         }
         if moved != 0 {
@@ -2616,7 +2617,9 @@ impl HostRtEngine {
         let Some(cmd_copy) = self.device.ctx.dev.cmd_copy_acceleration_structure_khr else { return };
         let now = crate::d3d12x::backend::presents_completed();
         let Some(mut thin) = self.thinning.take() else {
-            if switches::THIN_POOL.on() && ray_tracing() && self.compacted.is_empty() {
+            // Each time copies structures and builds what holds them again, and the pool grows back as the player moves: 110 times
+            // in 150 s at 1440p with 1.3 GB free (30 Dec).
+            if switches::THIN_POOL.on() && ray_tracing() && self.compacted.is_empty() && crate::um::card_runs_short() {
                 self.thinning = self.as_pool.close_thinnest().map(|slab| Thinning { slab, since: now, left: None });
             }
             return;
@@ -2684,7 +2687,7 @@ impl HostRtEngine {
                     to
                 }
             };
-            let (sent, list) = (Arc::clone(&sent), Arc::clone(&list));
+            let (sent, list) = (Arc::clone(&sent), Arc::downgrade(&list));
             self.compacted.push(Compacted { va, from: Arc::downgrade(&src), to, sent, list, whole: true });
         }
         if moved != 0 {

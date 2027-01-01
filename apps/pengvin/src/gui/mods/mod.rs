@@ -3,6 +3,7 @@
 //! Files are inspected and renamed here, never loaded.
 mod browser;
 mod icon;
+mod import;
 mod kerosene;
 mod library;
 pub(crate) use library::keep_one_kerosene;
@@ -51,6 +52,11 @@ pub(super) struct Shelf {
     browser: browser::BrowserState,
     /// What the open removal dialog asks about.
     removal: tidy::Removal,
+    /// Files dropped onto the window in the same frame, batched into one import pass.
+    pending_drops: Vec<PathBuf>,
+    drop_flush_armed: bool,
+    /// The files the open question asks about.
+    asked_to_add: Vec<PathBuf>,
 }
 
 /// What a read of the page found, off the UI thread.
@@ -352,7 +358,29 @@ impl App {
         }
     }
 
+    /// Mods lie in one folder beside the program. A config of before may name another: it is told once, and forgotten.
+    #[cfg(windows)]
+    fn leave_own_folder(&self) {
+        let old = {
+            let state = self.state.borrow();
+            let Some(snapshot) = state.snapshot.as_ref().filter(|snapshot| snapshot.sets("title.mods")) else { return };
+            std::fs::read_to_string(snapshot.file()).ok().and_then(|text| text.parse::<toml::Table>().ok())
+                .and_then(|table| Some(PathBuf::from(table.get("title")?.get("mods")?.as_str()?)))
+        };
+        let left = old.filter(|old| *old != self.mods.borrow().fallback)
+            .filter(|old| library::list(old).is_ok_and(|listing| !listing.entries.is_empty()));
+        post(move |app| {
+            app.write("title.mods", None);
+            if let Some(left) = left {
+                app.app().set_message(s(worded(&app.ui, en("Mods now always go in WingVIn’s mods folder. Yours are still in {folder}: bring them over with Add mod."),
+                    &[("folder", &left.display().to_string())])));
+            }
+        });
+    }
+
     fn read_mods(&self, select: Option<String>, now: bool) {
+        #[cfg(windows)]
+        self.leave_own_folder();
         let (named, migration, own_folder) = {
             let state = self.state.borrow();
             let snapshot = state.snapshot.as_ref();
@@ -371,13 +399,19 @@ impl App {
             )
         };
         let fallback = self.mods.borrow().fallback.clone();
+        // The folder beside the program is there from the first look at the page, so there is nothing to choose first.
+        #[cfg(windows)]
+        if named.as_deref() == Some(fallback.as_path()) {
+            let _ = std::fs::create_dir_all(&fallback);
+        }
         let (root, in_profile) = listed(named.as_deref(), &fallback).unzip();
         let ui = self.mods_ui();
         ui.set_folder(s(root.as_deref().map(|r| r.display().to_string()).unwrap_or_default()));
         ui.set_in_profile(in_profile.unwrap_or(false));
         // The settings could not be read, so no folder is known.
         ui.set_unread(migration.is_none());
-        ui.set_own_folder(own_folder);
+        ui.set_own_folder(own_folder && !cfg!(windows));
+        ui.set_fixed_folder(cfg!(windows));
         let (id, fixed_source, asked, fixed_checkout) = {
             let mut shelf = self.mods.borrow_mut();
             shelf.reading += 1;
@@ -675,25 +709,130 @@ impl App {
         }
     }
 
+    pub(super) fn can_drop_mod(path: &Path) -> bool {
+        import::supports_drop(path)
+    }
+
+    /// Queues a file dragged onto the launcher window; multiple files dropped together are batched.
+    pub(super) fn queue_dropped_mod(self: &Rc<Self>, path: PathBuf) {
+        if self.state.borrow().activity != Activity::Idle || self.mods_ui().get_build_busy() {
+            return;
+        }
+        let should_arm = {
+            let mut shelf = self.mods.borrow_mut();
+            shelf.pending_drops.push(path);
+            let arm = !shelf.drop_flush_armed;
+            shelf.drop_flush_armed = true;
+            arm
+        };
+        if should_arm {
+            let weak = Rc::downgrade(self);
+            pengvin_gui::slint::Timer::single_shot(Duration::from_millis(40), move || {
+                let Some(app) = weak.upgrade() else { return };
+                let dropped = {
+                    let mut shelf = app.mods.borrow_mut();
+                    shelf.drop_flush_armed = false;
+                    std::mem::take(&mut shelf.pending_drops)
+                };
+                if !dropped.is_empty() {
+                    app.app().set_page(pengvin_gui::Page::Mods);
+                    app.ask_add_mods(dropped);
+                }
+            });
+        }
+    }
+
     fn import_mod(&self) {
-        let Some(root) = self.mods.borrow().root.clone() else { return };
-        let Some(source) = pengvin_gui::pick_file(&worded(&self.ui, en("Add a mod"), &[])) else { return };
+        let kinds = if cfg!(windows) {
+            "Mod files (.zip, .asi, .dll, .luau)"
+        } else {
+            "Mod files (.zip, .so, .luau)"
+        };
+        let exts: &[&str] = if cfg!(windows) {
+            &["zip", "asi", "dll", "luau"]
+        } else {
+            &["zip", "so", "luau"]
+        };
+        let sources = pengvin_gui::pick_files(&worded(&self.ui, en("Add a mod"), &[]), kinds, exts);
+        if sources.is_empty() {
+            return;
+        }
+        self.ask_add_mods(sources);
+    }
+
+    /// Asks before mods are added: they are programs, and the player's to trust.
+    fn ask_add_mods(&self, sources: Vec<PathBuf>) {
+        let names: Vec<_> = sources.iter().filter_map(|file| file.file_name()).map(|name| name.to_string_lossy().into_owned()).collect();
+        self.mods.borrow_mut().asked_to_add = sources;
+        let ui = self.mods_ui();
+        ui.set_add_files(s(names.join("\n")));
+        ui.set_add_open(true);
+    }
+
+    fn import_mod_paths(&self, sources: Vec<PathBuf>) {
+        if sources.is_empty() || self.mods_ui().get_busy() || self.mods_ui().get_build_busy() {
+            return;
+        }
+        let root = {
+            let shelf = self.mods.borrow();
+            shelf.root.clone().unwrap_or_else(|| shelf.fallback.clone())
+        };
+        let label = if sources.len() == 1 {
+            sources[0]
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|n| format!("Installing {n}…"))
+                .unwrap_or_else(|| "Installing mod…".to_owned())
+        } else {
+            format!("Installing {} mods…", sources.len())
+        };
         self.mods_ui().set_busy(true);
+        self.app().set_message(s(label));
         self.off_thread(
             false,
             move || {
-                library::import(&root, &source)
-                    .map(|path| path.strip_prefix(&root).ok().and_then(Path::to_str).map(str::to_owned))
-                    .map_err(|why| format!("{why:#}"))
+                if let Err(err) = std::fs::create_dir_all(&root) {
+                    return Err(format!("{}: {err}", root.display()));
+                }
+                let mut messages = Vec::new();
+                let mut select = None;
+                let mut errors = Vec::new();
+                for source in sources {
+                    match import::import(&root, &source) {
+                        Ok(outcome) => {
+                            if outcome.select.is_some() {
+                                select = outcome.select;
+                            }
+                            messages.push(outcome.message);
+                        }
+                        Err(why) => {
+                            let name = source
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("file");
+                            errors.push(format!("{name}: {why:#}"));
+                        }
+                    }
+                }
+                if errors.is_empty() {
+                    Ok((select, messages.join(" ")))
+                } else if messages.is_empty() {
+                    Err(errors.join(" "))
+                } else {
+                    Ok((select, format!("{} Failed: {}", messages.join(" "), errors.join(" "))))
+                }
             },
             |app, result| {
                 app.mods_ui().set_busy(false);
                 match result {
-                    Ok(file) => {
-                        app.app().set_message(s(en("Added as disabled.")));
+                    Ok((file, message)) => {
+                        app.app().set_message(s(message));
                         app.fill_mods(file);
                     }
-                    Err(why) => app.app().set_message(s(why)),
+                    Err(why) => {
+                        app.app().set_message(s(why));
+                        app.fill_mods(None);
+                    }
                 }
             },
         );
@@ -761,6 +900,11 @@ impl App {
         ui.on_stop_updates(move || me.stop_updates());
         let me = self.clone();
         ui.on_install(move || me.import_mod());
+        let me = self.clone();
+        ui.on_add_mods(move || {
+            let sources = std::mem::take(&mut me.mods.borrow_mut().asked_to_add);
+            me.import_mod_paths(sources);
+        });
         let me = self.clone();
         ui.on_choose_folder(move || {
             if let Some(folder) = pengvin_gui::pick_folder(&worded(&me.ui, en("Choose a folder"), &[])) {

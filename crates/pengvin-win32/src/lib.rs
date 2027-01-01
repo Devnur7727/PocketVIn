@@ -144,10 +144,6 @@ pub mod file_hooks;
 pub mod file_overlay;
 pub mod fs;
 pub mod float_sums;
-#[cfg(windows)]
-mod hosted_pipelines;
-#[cfg(windows)]
-pub mod apex_shaders;
 pub mod keys;
 #[cfg(not(windows))]
 mod keyboard_layout;

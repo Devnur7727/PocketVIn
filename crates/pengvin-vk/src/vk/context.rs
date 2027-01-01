@@ -1023,6 +1023,12 @@ impl VkContext {
         } else {
             0
         };
+        // One card can be listed more than once: the entry the driver check saw starting.
+        #[cfg(windows)]
+        let index = {
+            let ids = |at: usize| (cards[at].props.vendor_id, cards[at].props.device_id);
+            (0..cards.len()).filter(|&at| ids(at) == ids(index)).take(pengvin_core::gpu::entry() + 1).last().unwrap_or(index)
+        };
         let card = cards.swap_remove(index);
         #[cfg(windows)]
         if let Some(why) = super::own_driver::wrong_driver(card.props.vendor_id, &device_name(&card.props)) {
@@ -1618,7 +1624,7 @@ impl VkContext {
         if avail_dev_exts.contains_key("VK_EXT_memory_priority") && q_mem_priority.memory_priority != 0 {
             enabled_dev_exts.push(c"VK_EXT_memory_priority".as_ptr());
             exts.memory_priority = true;
-            crate::footprint::driver_ranks();
+            crate::footprint::driver_ranks(props.vendor_id, props.device_id);
             chain_en!(q_mem_priority);
         }
         // For the frame generators we host (`pengvin_win32::float_sums`).
@@ -1984,6 +1990,13 @@ impl VkContext {
             dev_info.ppEnabledExtensionNames = enabled_dev_exts.as_ptr();
             let mut device = 0;
             let res = unsafe { (inst.create_device)(physical_device, &dev_info, std::ptr::null(), &mut device) };
+            // (Test) `PENGVIN_TEST_CARD_REFUSES=<entry>`: this entry of the card does not start.
+            #[cfg(windows)]
+            let res = if std::env::var("PENGVIN_TEST_CARD_REFUSES").is_ok_and(|entry| entry == pengvin_core::gpu::entry().to_string()) {
+                ash::vk::Result::ERROR_DEVICE_LOST.as_raw()
+            } else {
+                res
+            };
             if res == VK_SUCCESS {
                 if !attempt.fg && let Some(code) = nvx_error {
                     super::dlssg::nv_unavailable(&format!("vkCreateDevice with NVX extensions failed ({code})"));
@@ -2106,6 +2119,20 @@ impl VkContext {
         }
         if let Some(warm) = unsafe { load_device_fn(inst.get_device_proc_addr, device, c"vkCmdWarmPENGVIN") } {
             super::tape::warm::install(warm);
+        }
+        // SAFETY: our driver's functions, which take what `Hold` says.
+        let hold = unsafe {
+            (
+                load_device_fn(inst.get_device_proc_addr, device, c"vkHoldNextPresentPENGVIN"),
+                load_device_fn(inst.get_device_proc_addr, device, c"vkShowHeldPresentPENGVIN"),
+            )
+        };
+        if let (Some(next), Some(show)) = hold {
+            super::dlssg::install_hold(super::dlssg::Hold { next, show });
+        }
+        // SAFETY: our driver's function, of the type `SetNeed` has.
+        if let Some(set) = unsafe { load_device_fn(inst.get_device_proc_addr, device, c"vkSetMemoryNeedPENGVIN") } {
+            crate::um::resting::install(set);
         }
         if exts.device_fault
             && let Some(f) = unsafe { (inst.get_device_proc_addr)(device, c"vkGetDeviceFaultInfoEXT".as_ptr()) }
@@ -2753,6 +2780,45 @@ impl VkContext {
 
     pub fn measured_heap(&self, heap: u32) -> Option<crate::residency::HeapBudget> {
         self.residency(heap).filter(|r| r.known)
+    }
+
+    /// What Windows still allows this process on the card. It moves our memory out by its limit for the process, not by how full the
+    /// card is: with the card filled by another program and our limit far, textures that make room only slow the picture down
+    /// (39.7 against 34.7 fps). What nobody reads leaves by itself; what is read and lies outside has to come back.
+    #[cfg(windows)]
+    pub(crate) fn windows_room(&self, heap: u32) -> Option<crate::residency::HeapBudget> {
+        // (Test) `PENGVIN_TEST_TEXTURE_ROOM=<MiB>`: another distance textures keep from that limit.
+        static ASKED: std::sync::LazyLock<Option<u64>> =
+            std::sync::LazyLock::new(|| std::env::var("PENGVIN_TEST_TEXTURE_ROOM").ok()?.parse().ok());
+        let ids = self.host().card;
+        let ours = pengvin_core::gpu::card_memory(ids.vendor, ids.device).filter(|ours| ours.budget != 0)?;
+        let capacity = self.memory_properties.memoryHeaps.get(heap as usize)?.size;
+        let out = pengvin_core::gpu::moved_out(ids.vendor, ids.device).unwrap_or_default();
+        // What rests leaves only when the card is full to the last MB, and several at once then hold a picture up (1.5 s, once at
+        // 4K): no more than this counts as free before it has left.
+        // (Test) `PENGVIN_TEST_REST_AHEAD=<MiB>`.
+        static AHEAD: std::sync::LazyLock<u64> =
+            std::sync::LazyLock::new(|| std::env::var("PENGVIN_TEST_REST_AHEAD").ok().and_then(|mib| mib.parse().ok()).unwrap_or(384u64) << 20);
+        static ALLOWANCE: std::sync::Mutex<crate::um::allowance::Allowance> = std::sync::Mutex::new(crate::um::allowance::Allowance::new());
+        let (budget, steady) = ALLOWANCE.lock().unwrap_or_else(|held| held.into_inner()).see(ours.budget, std::time::Instant::now());
+        let leaves = if steady { crate::um::resting::resting().saturating_sub(out[0]).min(*AHEAD) } else { 0 };
+        let used = (ours.used + out[2..].iter().sum::<u64>()).saturating_sub(leaves);
+        if steady && budget.saturating_sub(ours.used) < crate::um::unread::FULL {
+            crate::um::unread::card_is_full();
+        }
+        crate::um::allowance::BEYOND.store(ours.used.saturating_sub(budget), std::sync::atomic::Ordering::Relaxed);
+        let budget = budget.saturating_sub(crate::footprint::still_to_come());
+        let headroom = ASKED.map_or(crate::um::TEXTURES_LEAVE, |mib| mib << 20);
+        Some(crate::residency::HeapBudget::new(capacity, budget, used, headroom))
+    }
+
+    /// The room textures go by.
+    pub fn texture_room(&self, heap: u32) -> Option<crate::residency::HeapBudget> {
+        #[cfg(windows)]
+        if let Some(room) = self.windows_room(heap) {
+            return Some(room);
+        }
+        self.measured_heap(heap)
     }
 
     pub fn heap_headroom(&self, heap: u32) -> u64 {
@@ -3749,6 +3815,8 @@ fn system_adapters() -> Result<Vec<(Adapter, u32)>, VkError> {
 }
 
 fn instance_fns(lib: &VulkanLibrary, instance: VkInstance) -> Result<(Pending, VkInstanceFns), VkError> {
+    #[cfg(windows)]
+    super::broken_layers::keep_loaded();
     let inst = VkInstanceFns::load(lib, instance).map_err(|why| {
         if let Some(destroy) = unsafe { lib.load_instance_fn::<PFN_vkDestroyInstance>(instance, c"vkDestroyInstance") } {
             unsafe { destroy(instance, std::ptr::null()) };
@@ -3980,6 +4048,11 @@ pub fn report_device_fault(
         description = %text(&info.description),
         "device fault: what the driver says about the loss (VK_EXT_device_fault)"
     );
+    #[cfg(windows)]
+    {
+        let [ram, commit, grows] = pengvin_linux::mem::room().map(|bytes| bytes >> 20);
+        tracing::error!(free_ram_mb = ram, free_commit_mb = commit, page_file_grows_mb = grows, "device fault: what the PC had left");
+    }
     let mut named = Vec::new();
     for (index, a) in addresses.iter().take(counts.addressInfoCount as usize).enumerate() {
         let access = gpu::Access::of(a.addressType);

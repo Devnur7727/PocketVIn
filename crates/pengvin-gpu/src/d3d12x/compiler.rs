@@ -1488,7 +1488,7 @@ fn push(job: Job, lane: Lane) {
         let n = workers();
         tracing::info!(
             workers = n,
-            processors = %crate::topology::worker_cpus().map_or_else(|| "any".to_string(), |cpus| cpus.to_string()),
+            processors = %crate::topology::worker_cpus().filter(|_| !is_full_width()).map_or_else(|| "any".to_string(), |cpus| cpus.to_string()),
             inline = inline_limit(),
             "pipeline compile pool"
         );

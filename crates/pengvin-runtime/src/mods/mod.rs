@@ -28,6 +28,8 @@ mod host_net;
 mod http;
 mod input;
 mod input_more;
+#[cfg(windows)]
+pub mod installers;
 mod keyboard;
 mod last_load;
 mod menu;
@@ -37,6 +39,8 @@ pub(crate) mod natives;
 pub mod packages;
 mod patches;
 mod phone;
+#[cfg(windows)]
+mod plugin_memory;
 mod programs;
 mod saved_settings;
 pub mod saves;
@@ -1698,13 +1702,21 @@ enum Entry {
     Legacy(compat::Legacy),
     /// No code: this folder of the mod is shown over the title's.
     Files(PathBuf),
+    /// Its `DllMain` started it.
+    #[cfg(windows)]
+    Itself,
 }
 
 impl Entry {
     fn find(library: &Library, path: &Path) -> Option<Self> {
         match unsafe { library.get::<EntryFn>(ENTRY_SYMBOL) } {
             Ok(entry) => Some(Self::Native(*entry)),
-            Err(_) => compat::Legacy::find(library, path).map(Self::Legacy),
+            Err(_) => {
+                let legacy = compat::Legacy::find(library, path).map(Self::Legacy);
+                #[cfg(windows)]
+                let legacy = legacy.or_else(|| library_name::starts_itself(path).then_some(Self::Itself));
+                legacy
+            }
         }
     }
 }
@@ -1908,6 +1920,16 @@ impl<'a> InitEnv<'a> {
                 .ok_or_else(|| "mod refused initialization".to_owned()),
             Entry::Legacy(legacy) => unsafe { compat::init_compat(mod_dir, legacy, &mut loaded) },
             Entry::Files(folder) => files::show_all(&loaded.ctx, &folder),
+            #[cfg(windows)]
+            Entry::Itself => {
+                tracing::info!(mod_id, "mods: a mod that needs no loader started itself");
+                pengvin_win32::window::ask_mods_for_keys();
+                pengvin_win32::winmem::show_host_memory();
+                if !self.title_dir.is_empty() {
+                    pengvin_win32::fs::keep_mods_files(Path::new(&self.title_dir), self.root);
+                }
+                Ok(())
+            }
         };
         // Entry is over: the mod registers no more commands, and a refused mod's are released.
         let commands = loaded.ctx.commands.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
@@ -2383,6 +2405,8 @@ impl InitEnv<'_> {
         before_apply: impl FnOnce(bool) -> Result<()>,
     ) -> Result<ModRuntime> {
         let mut record = last_load::Record::new(self.root);
+        #[cfg(windows)]
+        plugin_memory::watch(self.root);
         let mut loaded = Vec::with_capacity(plan.load_order.len());
         let mut failed = HashSet::new();
         for index in plan.load_order {
@@ -2413,6 +2437,10 @@ impl InitEnv<'_> {
         if apply_patches {
             record.write();
         }
+        #[cfg(windows)]
+        if loaded.iter().any(|m: &Loaded| m.ctx.identity.id == "vise") {
+            installers::show_archives(self.root, &self.title_dir);
+        }
         self.finish(loaded, apply_patches, before_apply)
     }
 
@@ -2421,12 +2449,18 @@ impl InitEnv<'_> {
             return self.init(package, Entry::Files(path.to_owned()));
         }
         let failure = |why: &dyn std::fmt::Display| format!("failed to open {}: {why}", path.display());
+        #[cfg(windows)]
+        installers::before(path);
         let copy = library_copy(path).map_err(|why| failure(&why))?;
         let image = copy.as_ref().map_or(path, |file| file.path());
         #[cfg(unix)]
         let opened = unsafe { Library::open(Some(image), RTLD_NOW | RTLD_LOCAL) };
         #[cfg(windows)]
+        let checked = installers::show_shipped(path);
+        #[cfg(windows)]
         let opened = unsafe { Library::new(image) };
+        #[cfg(windows)]
+        drop(checked);
         let library = opened
             .map(ManuallyDrop::new)
             .map_err(|why| failure(&why))?;

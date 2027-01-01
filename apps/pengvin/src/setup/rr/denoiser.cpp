@@ -565,11 +565,13 @@ struct Context {
         traced.images[0] = {nullptr, frame.inputs[0], VK_IMAGE_LAYOUT_GENERAL};
         traced.buffers[1] = all.buffers[0] = {mask, 0, VK_WHOLE_SIZE};
         if (layered()) traced.images[2] = {nullptr, frame.inputs[1], VK_IMAGE_LAYOUT_GENERAL};
+        tell(cmd, 210);
         traced.bind(cmd, device.push, mark);
         const u32 place[] = {stride, first};
         vkCmdPushConstants(cmd, mark.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(place), place);
         vkCmdDispatch(cmd, (size.width + 7) / 8, rows, 1);
         passBarrier(cmd);
+        tell(cmd, 211);
         all.bind(cmd, device.push, spread);
         // The network needs some 96 pixels around a pixel, and with less leaves blocks and haze on a floor. Water and
         // glass are often scattered over the whole picture, where that much would double what they cost.
@@ -583,6 +585,7 @@ struct Context {
         passBarrier(cmd);
         spreads(0, 0, COUNTS / 64);
         // They are ready before the filter, with what comes before it running beside them.
+        tell(cmd, 212);
         all.bind(cmd, device.push, list);
         for (const Listing &shape : commands.lists) {
             vkCmdPushConstants(cmd, list.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(shape), &shape);
@@ -591,6 +594,7 @@ struct Context {
     }
     void recordValidated(VkCommandBuffer cmd, Frame frame, const Commands &commands) noexcept {
         const VkImageView whole = frame.inputs[0];
+        tell(cmd, 200);
         device.prepare(cmd);
         barrier(cmd);
         if (device.sparse) open(cmd, frame, commands);
@@ -617,6 +621,7 @@ struct Context {
             if (half())
                 for (auto view : {lights[!now]->view, lights[now]->view, frame.title, frame.sceneDepth}) guides.images[++at] = {nullptr, view, VK_IMAGE_LAYOUT_GENERAL};
         }
+        tell(cmd, 220);
         guides.bind(cmd, device.push, prepare);
         Traced traced{Geometry(frame), frame.exposure};
         if (opaque() || half()) {
@@ -674,6 +679,7 @@ struct Context {
             if (half()) show(motion->view);
             if (signal == Signal::Picked) show(whole);
         }
+        tell(cmd, 230);
         result.bind(cmd, device.push, compose);
         if (half()) {
             vkCmdPushConstants(cmd, compose.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(traced), &traced);
@@ -696,6 +702,7 @@ struct Context {
             images.images[at] = {pass.bindings[at].type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? device.sampler : nullptr, view, VK_IMAGE_LAYOUT_GENERAL};
             ++at;
         }
+        tell(cmd, 240);
         images.bind(cmd, device.push, pass);
         vkCmdPushConstants(cmd, pass.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, constants);
         vkCmdDispatch(cmd, (whole.width + step - 1) / step, (whole.height + step - 1) / step, 1);
@@ -774,6 +781,9 @@ extern "C" const char *rr_plan(Context *ctx, const Frame *frame, u32 *count) {
 }
 extern "C" void rr_record(Context *ctx, VkCommandBuffer cmd, const Frame *frame) {
     ctx->recordValidated(cmd, *frame, ctx->device.list.commands);
+}
+extern "C" void rr_tell(Told to) {
+    told = to;
 }
 extern "C" void rr_destroy(Context *ctx) {
     delete ctx;

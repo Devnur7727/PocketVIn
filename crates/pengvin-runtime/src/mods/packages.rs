@@ -360,7 +360,7 @@ fn legacy_enabled_id(entry: fs::DirEntry) -> Option<String> {
     let id = name.to_str()?;
     if kind.is_file() {
         return id.strip_suffix(library_name::SUFFIX)
-            .filter(|s| is_valid_mod_id(s) && library_name::is_mod(&entry.path()))
+            .filter(|s| is_valid_mod_id(s) && library_name::has_entry(&entry.path()))
             .map(str::to_owned);
     }
     if !kind.is_dir() || !is_valid_mod_id(id) { return None; }
@@ -417,13 +417,20 @@ pub fn inventory(root: &Path) -> Result<Vec<ModFile>> {
         if item.dir == root { item.library.as_deref().unwrap_or(root) } else { &item.dir }
     }).collect();
     let titles_own = is_titles_folder(&entries);
+    let plugins = entries.iter().any(|entry| Path::new(&entry.file_name()).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("asi")));
     let extras = entries.into_iter().filter(|_| !titles_own).filter_map(|entry| {
         let name = entry.file_name();
         let bytes = name.as_encoded_bytes();
         if bytes.starts_with(b".") { return None; }
+        #[cfg(windows)]
+        if super::installers::part(&name) { return None; }
         let path = entry.path();
         if known.contains(path.as_path()) { return None; }
         let kind = entry.file_type().ok()?;
+        // A library that is no mod, beside plugins, belongs to one of them.
+        if cfg!(windows) && plugins && kind.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll")) && windows_library(&path) {
+            return None;
+        }
         if kind.is_dir() && holds_windows_library(&path, 1) || kind.is_file() && windows_library(&path) {
             return Some(ModFile { path, windows: true, ..ModFile::default() });
         }
@@ -582,7 +589,7 @@ fn legacy_library(dir: &Path) -> Option<PathBuf> {
     fs::read_dir(dir).ok()?.flatten().filter(|entry| {
         entry.file_name().to_str().is_some_and(|s| !s.starts_with('.') && s.ends_with(library_name::SUFFIX))
             && entry.file_type().is_ok_and(|kind| kind.is_file())
-            && library_name::is_mod(&entry.path())
+            && library_name::is_folders_mod(&entry.path())
     }).map(|entry| entry.path()).min()
 }
 
@@ -613,9 +620,15 @@ fn discover_entry(root: &Path, path: &Path, kind: fs::FileType, id: &str, state:
         let reason = if folder { "symlinked package directory is not allowed" } else { "symlinked library is not allowed" };
         return Some(DiscoveredMod::new(id, path, state, Manifest::default(), Err(reason.into())));
     }
+    #[cfg(windows)]
+    if super::installers::part(id.as_ref()) {
+        return None;
+    }
     if kind.is_file() && so && library_name::is_mod(path) {
         let id = loose().filter(|id| is_valid_mod_id(id))?;
-        return Some(DiscoveredMod::new(id, root, state, Manifest::default(), Ok(path.to_owned())));
+        // What needs no loader is on once it is in the folder, as with other loaders.
+        let manifest = Manifest { enabled: !library_name::has_entry(path), ..Manifest::default() };
+        return Some(DiscoveredMod::new(id, root, state, manifest, Ok(path.to_owned())));
     }
     if !kind.is_dir() { return None; }
     let package = |manifest, library| Some(DiscoveredMod::new(id, path, state, manifest, library));

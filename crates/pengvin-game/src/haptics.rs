@@ -13,6 +13,7 @@ use pengvin_linux::input::steam::grips;
 use crate::sony_pad::{SONY, Target};
 
 mod mix;
+pub mod motors;
 use mix::{Bus, Mixer};
 
 /// The mixer's per-group output step (title offset) and its first 17 bytes
@@ -182,11 +183,12 @@ unsafe extern "win64" fn output_step(group: usize) {
     unsafe {
         let sony = PLAYING.load(Ordering::Acquire);
         let steam = grips::capturing();
-        if sony || steam {
+        let motors = motors::capturing();
+        if sony || steam || motors {
             if group_for(base, PAD_HAPTICS_ID) == Some(group) {
-                take(group, Bus::Actuator, steam);
+                take(group, Bus::Actuator, steam, motors);
             } else if sony && crate::pad_speaker::group() == Some(group) {
-                take(group, Bus::Speaker, false);
+                take(group, Bus::Speaker, false, false);
             } else if sony && group_for(base, SFX_ID) == Some(group) {
                 FRAME_ID.fetch_add(1, Ordering::Relaxed);
             }
@@ -198,7 +200,7 @@ unsafe extern "win64" fn output_step(group: usize) {
 
 /// # Safety
 /// `group` is the title's `PadHaptics` or "Pad" group, during its output step.
-unsafe fn take(group: usize, bus: Bus, steam: bool) {
+unsafe fn take(group: usize, bus: Bus, steam: bool, motors: bool) {
     // Before the samples are read: whatever ends them meanwhile makes them old.
     let generation = epoch(bus);
     // SAFETY: fields of the title's group; its buffers hold FRAME floats each.
@@ -217,6 +219,9 @@ unsafe fn take(group: usize, bus: Bus, steam: bool) {
         let right = std::slice::from_raw_parts(right, FRAME);
         if steam {
             grips::submit(left, right);
+        }
+        if motors {
+            motors::submit(left, right);
         }
         push(bus, generation, left, right);
     }
@@ -520,7 +525,7 @@ fn session(target: &Target, rx: &Receiver<Chunk>, playback: &mut Playback) -> io
         if let Some(player) = stream.as_mut() {
             let written = player.play(&mut buffer[..FRAME], |out| {
                 playback.fill(rx, out);
-                scale_haptics_channels(out, haptics_strength().get());
+                scale_haptics_channels(out, if motors::enabled() { haptics_strength().get() * pengvin_core::vibration::strength() } else { 0.0 });
             })?;
             if written == 0 {
                 if progress.elapsed() > Duration::from_millis(250) {
