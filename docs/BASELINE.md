@@ -16,9 +16,9 @@
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Upstream sync | **WingVIn `v0.1.22`** (`a26a45f3ec0cf0886e57bbae1ba4ed9b887c51e5`, core applied via `git apply --3way` excluding `README.md`, `Cargo.toml`/`Cargo.lock` `vise` member, and `mods/vise/` sources; 589-byte `mods/vise/icon.svg` kept for `mod_builds.rs:180`; auto-updater endpoints cleared) |
 | Active branch | `handheld/core-engine` |
-| `HEAD` (`origin/handheld/core-engine`) | `6f4a75b` *(local working tree adds uncommitted opt-in 44-site CAS → `LOCK ADD`/`LOCK XADD` patch)* |
-| `origin/handheld/core-engine` | `6f4a75b` |
-| Commits ahead of `main` | **44** (at `6f4a75b`, CI [`53156670801`](https://github.com/Devnur7727/PocketVIn/actions/runs/53156670801) **double green**) |
+| `HEAD` (local prior to push) | `ae6f2a3` + PSO L1 cache commit *(46 commits ahead of `main`)* |
+| `origin/handheld/core-engine` (prior to push) | `6f4a75b` |
+| Commits ahead of `main` | **46** after pushing `ae6f2a3` (44-site CAS) + PSO L1 cache commit (`6f4a75b` CI [`53156670801`](https://github.com/Devnur7727/PocketVIn/actions/runs/53156670801) **double green**) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
@@ -71,6 +71,8 @@
 | 42 | `f2628c1` | feat | Added opt-in `primary_shade_gfx11`, sync swapchain teardown, compile-thread/commit guards, and `placed.rs` retry log |
 | 43 | `91c4cb4` | fix | Replaced `u64::saturating_shl` with `saturating_mul(1 << 20)` in `pengvin-apu`; CI `53154297261` double green |
 | 44 | `6f4a75b` | feat | Ported opt-in `title_opt.rs` `div4` + AVX2 sparse scan (`extern "win64"`) and added `title_opt::tests` to CI (`53156670801` double green) |
+| 45 | `ae6f2a3` | feat | Ported opt-in 44-site `[gfxContext+0x12198]` CAS → `LOCK ADD`/`LOCK XADD` patch + self-contained `mod x86` interior-target verifier |
+| 46 | *(next)* | feat | Ported opt-in `+0xb5a5d0` per-thread content-keyed PSO L1 cache + `+0x2482c70` entry teardown generation hook (`extern "win64"`) |
 
 ---
 

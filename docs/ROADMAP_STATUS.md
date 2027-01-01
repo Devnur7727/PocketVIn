@@ -1,6 +1,6 @@
 # PocketVIn Roadmap Execution Status (`M0–M18`)
 
-> Updated `2027-01-01` on `handheld/core-engine` (44 commits ahead of `main` at `6f4a75b`, CI [`53156670801`](https://github.com/Devnur7727/PocketVIn/actions/runs/53156670801) **double green** including `title_opt::tests` on Linux + Windows; uncommitted working tree adds opt-in 44-site CAS → `LOCK ADD`/`LOCK XADD` patch in `title_opt.rs`).
+> Updated `2027-01-01` on `handheld/core-engine` (44 commits pushed at `6f4a75b`, CI [`53156670801`](https://github.com/Devnur7727/PocketVIn/actions/runs/53156670801) **double green**; queuing `ae6f2a3` 44-site CAS patch + opt-in `+0xb5a5d0` PSO L1 cache commit for push & CI).
 > No performance gains claimed; no hardware-dependent exit criteria marked done.
 
 | Milestone | Status | Primary Deliverable | Remaining Blocker / Notes |
@@ -26,5 +26,5 @@
 | **M18** — Release readiness | **BLOCKED** | — | Awaits M15 verified results before any release claim |
 
 ## Pending Hardware Validation
-1. **CI verification:** commit/push and CI-verify the 44-site CAS patch (`POCKETVIN_TITLE_OPT_CAS_ADD`). Note `apps/pengvin` is not compiled by `pocketvin-check.yml`.
+1. **CI verification:** push and CI-verify `ae6f2a3` (`POCKETVIN_TITLE_OPT_CAS_ADD`) and the opt-in `+0xb5a5d0` PSO L1 cache (`POCKETVIN_TITLE_OPT_PSO_CACHE`). Note `apps/pengvin` is not compiled by `pocketvin-check.yml`.
 2. **Hardware validation (M15):** run `POCKETVIN_DIAGNOSTICS=1 PENGVIN_STREAM_TELL=1` baseline + single-flag A/B sweeps on Steam Deck and ROG Ally Z1E.

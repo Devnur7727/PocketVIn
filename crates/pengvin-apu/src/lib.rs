@@ -595,6 +595,22 @@ pub fn title_opt_cas_add_enabled() -> bool {
     *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_CAS_ADD").unwrap_or_else(title_opt_enabled))
 }
 
+/// `POCKETVIN_TITLE_OPT_PSO_CACHE`: opt-in per-thread content-keyed L1 cache over `+0xb5a5d0`
+/// with teardown generation tracking on `+0x2482c70` entry (`extern "win64"`).
+/// Falls back to `POCKETVIN_TITLE_OPT` when unset; always default `false`.
+pub fn title_opt_pso_cache_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_PSO_CACHE").unwrap_or_else(title_opt_enabled))
+}
+
+/// `POCKETVIN_TITLE_OPT_PSO_VERIFY`: diagnostic parity check for `POCKETVIN_TITLE_OPT_PSO_CACHE`
+/// (always calls `orig` on cache hits and logs mismatches). Always default `false` even when
+/// `POCKETVIN_TITLE_OPT=1`.
+pub fn title_opt_pso_verify_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_PSO_VERIFY").unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,6 +809,8 @@ mod tests {
         assert!(!title_opt_div4_enabled());
         assert!(!title_opt_fast_scan_enabled());
         assert!(!title_opt_cas_add_enabled());
+        assert!(!title_opt_pso_cache_enabled());
+        assert!(!title_opt_pso_verify_enabled());
     }
 
     #[test]
