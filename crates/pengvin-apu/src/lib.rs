@@ -588,6 +588,13 @@ pub fn title_opt_fast_scan_enabled() -> bool {
     *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_FAST_SCAN").unwrap_or_else(title_opt_enabled))
 }
 
+/// `POCKETVIN_TITLE_OPT_CAS_ADD`: opt-in 44-site `[gfxContext+0x12198]` CAS -> `LOCK ADD`/`LOCK XADD`.
+/// Falls back to `POCKETVIN_TITLE_OPT` when unset; always default `false`.
+pub fn title_opt_cas_add_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_CAS_ADD").unwrap_or_else(title_opt_enabled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,6 +792,7 @@ mod tests {
         assert!(!title_opt_enabled());
         assert!(!title_opt_div4_enabled());
         assert!(!title_opt_fast_scan_enabled());
+        assert!(!title_opt_cas_add_enabled());
     }
 
     #[test]

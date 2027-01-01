@@ -3,7 +3,7 @@
 //! PocketVIn's cross-platform `pengvin_loader::detour` layer with explicit `extern "win64"` ABI
 //! so both Linux (Steam Deck) and Windows (ROG Ally Z1 Extreme) share one implementation.
 //!
-//! Both levers are strictly opt-in (`POCKETVIN_TITLE_OPT=1` or individual flags) and remain OFF
+//! All three levers are strictly opt-in (`POCKETVIN_TITLE_OPT=1` or individual flags) and remain OFF
 //! under default `POCKETVIN_PROFILE=auto` and handheld bundles until hardware-measured:
 //!
 //! 1. **`div4_patch`** (`POCKETVIN_TITLE_OPT_DIV4=1`): replaces the constant `div rcx` (divisor 4,
@@ -11,6 +11,10 @@
 //! 2. **`fast_scan_4da9ec0`** (`POCKETVIN_TITLE_OPT_FAST_SCAN=1`): replaces the two scalar qword
 //!    scan loops over `[0xdb40..0x12180)` with an AVX2 128-byte `vptest` sparse scan preserving
 //!    exact callback order and slot zeroing.
+//! 3. **`cas_to_lock_add`** (`POCKETVIN_TITLE_OPT_CAS_ADD=1`): transactionally replaces all 44
+//!    verified `[gfxContext + 0x12198]` `lock cmpxchg` retry loops with `lock add` (12 sites where
+//!    all four outputs are locally dead) or `lock xadd` (31 full-preservation + 1 `XaddNoCmp` site),
+//!    guarded by full-image `.pdata`/unwind/branch interior-target proof and rollback.
 //!
 //! Zero RVA overlap with `spin_fixes.rs` (`+0x4B40`, `+0x4D9_DA60`, `+0x3_1E30`) or `hooks/bvh.rs`
 //! (`+0x248_2C70`). Every site checks image bounds and exact retail bytes before writing.
@@ -81,10 +85,11 @@ unsafe fn holds(base: usize, size: usize, rva: usize, expected: &[u8]) -> bool {
 /// # Safety
 /// The caller promises `base..base + size` is the mapped retail title image and no title thread
 /// runs yet.
-pub unsafe fn install(base: usize, size: usize) {
+pub unsafe fn install(base: usize, size: usize, info: &pengvin_pe::ImageInfo) {
     let div4 = pengvin_apu::title_opt_div4_enabled();
     let fast_scan = pengvin_apu::title_opt_fast_scan_enabled();
-    if !div4 && !fast_scan {
+    let cas_add = pengvin_apu::title_opt_cas_add_enabled();
+    if !div4 && !fast_scan && !cas_add {
         return;
     }
     TITLE_BASE.store(base, Ordering::Release);
@@ -95,6 +100,10 @@ pub unsafe fn install(base: usize, size: usize) {
     if fast_scan {
         // SAFETY: forwarded from caller.
         unsafe { install_fast_scan_4da9ec0(base, size) };
+    }
+    if cas_add {
+        // SAFETY: forwarded from caller.
+        unsafe { install_cas_to_lock_add(base, size, info) };
     }
 }
 
@@ -227,9 +236,1117 @@ unsafe fn install_fast_scan_4da9ec0(base: usize, size: usize) {
 #[cfg(not(target_arch = "x86_64"))]
 unsafe fn install_fast_scan_4da9ec0(_base: usize, _size: usize) {}
 
+
+// ---------------------------------------------------------------------------
+// 44-site verified `[gfxContext + 0x12198]` CAS -> LOCK ADD / LOCK XADD
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CasPatchKind {
+    /// All four outputs (`eax`, `ecx`, `rN32`, `EFLAGS`) proven locally dead -> `lock add dword ptr [base], delta`.
+    DirectAdd,
+    /// Full observable-result & flags preservation:
+    /// `mov eax, delta; lock xadd dword ptr [base], eax; mov ecx, eax; lea rN32, [rcx + delta]; cmp ecx, eax`.
+    XaddFull,
+    /// Site `0x325b229` only: leaves intervening `lea rdi, [rbx + 0x12a8]` untouched and omits
+    /// trailing `cmp ecx, eax` (1 byte over span; `0x325b257` overwrites flags before any use).
+    XaddNoCmp,
+}
+
+struct CasSite {
+    lea_rva: usize,
+    span_rva: usize,
+    kind: CasPatchKind,
+    #[cfg_attr(not(test), allow(dead_code))]
+    delta: i32,
+    expected: &'static [u8],
+    patch: &'static [u8],
+}
+
+static CAS_SITES: [CasSite; 44] = [
+    CasSite {
+        lea_rva: 0x0056ABA,
+        span_rva: 0x0056AB7,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x0056AE0,
+        span_rva: 0x0056ADD,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x0093323,
+        span_rva: 0x0093321,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x0E, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x00943C7,
+        span_rva: 0x00943C4,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x0F, 0x44, 0x8D, 0x81, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x45, 0x0F, 0xB1, 0x07, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x07, 0x89, 0xC1, 0x44, 0x8D, 0x81, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x00943EB,
+        span_rva: 0x00943E8,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x0F, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x17, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x41, 0x0F, 0xC1, 0x07, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x00BFB42,
+        span_rva: 0x00BFB40,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x0B, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x13, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x03, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x00BFB66,
+        span_rva: 0x00BFB64,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x8B, 0x0B, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x13, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xF0, 0x81, 0x03, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x40, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x00BFC3F,
+        span_rva: 0x00BFC3D,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x0B, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x13, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x03, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x00BFC63,
+        span_rva: 0x00BFC61,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x8B, 0x0B, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x13, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xF0, 0x81, 0x03, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x40, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x00BFD16,
+        span_rva: 0x00BFD14,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x0B, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x13, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x03, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x00BFD3A,
+        span_rva: 0x00BFD38,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x8B, 0x0B, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x13, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xF0, 0x81, 0x03, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x40, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x0139B5B,
+        span_rva: 0x0139B59,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x8B, 0x0F, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x17, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x0F, 0xC1, 0x07, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x013E3A1,
+        span_rva: 0x013E39D,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x0C, 0x24, 0x44, 0x8D, 0x81, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x45, 0x0F, 0xB1, 0x04, 0x24, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEB],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x04, 0x24, 0x89, 0xC1, 0x44, 0x8D, 0x81, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x013E3C7,
+        span_rva: 0x013E3C3,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x0C, 0x24, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x14, 0x24, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x41, 0x0F, 0xC1, 0x04, 0x24, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x01406B0,
+        span_rva: 0x01406AE,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x8B, 0x0F, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x17, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x0F, 0xC1, 0x07, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x02747E5,
+        span_rva: 0x02747E2,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x027480B,
+        span_rva: 0x0274808,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xF0, 0x81, 0x45, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248CB28,
+        span_rva: 0x248CB24,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248CB50,
+        span_rva: 0x248CB4C,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x41, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248CC78,
+        span_rva: 0x248CC74,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248CCA0,
+        span_rva: 0x248CC9C,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x41, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248CD77,
+        span_rva: 0x248CD74,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x0E, 0x44, 0x8D, 0x81, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x45, 0x0F, 0xB1, 0x06, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x44, 0x8D, 0x81, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x248CD9B,
+        span_rva: 0x248CD98,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x0E, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x41, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x248CE95,
+        span_rva: 0x248CE92,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x248CEBB,
+        span_rva: 0x248CEB8,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xF0, 0x81, 0x45, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248D093,
+        span_rva: 0x248D08F,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248D0BB,
+        span_rva: 0x248D0B7,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xF0, 0x41, 0x81, 0x45, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248D23C,
+        span_rva: 0x248D238,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x0C, 0x24, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x14, 0x24, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x04, 0x24, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248D264,
+        span_rva: 0x248D260,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x0C, 0x24, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x14, 0x24, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xF0, 0x41, 0x81, 0x04, 0x24, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248D3E3,
+        span_rva: 0x248D3DF,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248D40B,
+        span_rva: 0x248D407,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xF0, 0x41, 0x81, 0x45, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248D58C,
+        span_rva: 0x248D588,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x0C, 0x24, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x14, 0x24, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x04, 0x24, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x0F, 0x1F, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x248D5B4,
+        span_rva: 0x248D5B0,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x0C, 0x24, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x14, 0x24, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xF0, 0x41, 0x81, 0x04, 0x24, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x2490E46,
+        span_rva: 0x2490E44,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x8B, 0x0E, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x2490E9F,
+        span_rva: 0x2490E9D,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x0E, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x24921C9,
+        span_rva: 0x24921C7,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x8B, 0x0E, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x24921DF,
+        span_rva: 0x24921DD,
+        kind: CasPatchKind::XaddFull,
+        delta: -67108864,
+        expected: &[0x8B, 0x0E, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0xFC, 0xF0, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x39, 0xC1, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x325B229,
+        span_rva: 0x325B229,
+        kind: CasPatchKind::XaddNoCmp,
+        delta: 67108864,
+        expected: &[0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEE],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x4E33EA0,
+        span_rva: 0x4E33E94,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x45, 0x00, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x4E33ED0,
+        span_rva: 0x4E33EC4,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x4D, 0x00, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xF0, 0x41, 0x81, 0x45, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x555E6B0,
+        span_rva: 0x555E6A4,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x66, 0x66, 0x66, 0x2E, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x06, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x90],
+    },
+    CasSite {
+        lea_rva: 0x555E6E0,
+        span_rva: 0x555E6D3,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x0E, 0x66, 0x2E, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x16, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xED],
+        patch: &[0xF0, 0x41, 0x81, 0x06, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x555E890,
+        span_rva: 0x555E881,
+        kind: CasPatchKind::XaddFull,
+        delta: 67108864,
+        expected: &[0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x2E, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x14, 0x24, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xB8, 0x00, 0x00, 0x00, 0x04, 0xF0, 0x41, 0x0F, 0xC1, 0x04, 0x24, 0x89, 0xC1, 0x8D, 0x91, 0x00, 0x00, 0x00, 0x04, 0x39, 0xC1, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+    CasSite {
+        lea_rva: 0x555E8C0,
+        span_rva: 0x555E8B4,
+        kind: CasPatchKind::DirectAdd,
+        delta: -67108864,
+        expected: &[0x41, 0x8B, 0x0C, 0x24, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8D, 0x91, 0x00, 0x00, 0x00, 0xFC, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB1, 0x14, 0x24, 0x39, 0xC1, 0x89, 0xC1, 0x75, 0xEC],
+        patch: &[0xF0, 0x41, 0x81, 0x04, 0x24, 0x00, 0x00, 0x00, 0xFC, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+    },
+];
+
+/// Checks whether any `.pdata` function boundary, chained unwind entry, or direct
+/// branch/call target across `code_sections` lands strictly inside `(span_start, span_end)`
+/// for any of the 44 CAS sites (excluding each site's own trailing `jne -> lea_rva` edge).
+fn verify_cas_spans_no_interior_targets(
+    code_sections: &[(u32, &[u8])],
+    pdata_entries: &[(u32, u32, u32)],
+    chained_entries: &[(u32, u32)],
+    sites: &[CasSite],
+) -> Result<(), String> {
+    let mut spans: Vec<PatchSpan> = sites
+        .iter()
+        .map(|s| {
+            let start = s.span_rva as u64;
+            let end = (s.span_rva + s.expected.len()) as u64;
+            let own_jne_ip = end.saturating_sub(2);
+            (start, end, Some((own_jne_ip, s.lea_rva as u64)))
+        })
+        .collect();
+    verify_spans_no_interior_targets(code_sections, pdata_entries, chained_entries, &mut spans)
+}
+
+/// `[start, end)` of a patched span, and the one `(branch ip, target)` edge
+/// of its own allowed to land inside it.
+type PatchSpan = (u64, u64, Option<(u64, u64)>);
+
+fn verify_spans_no_interior_targets(
+    code_sections: &[(u32, &[u8])],
+    pdata_entries: &[(u32, u32, u32)],
+    chained_entries: &[(u32, u32)],
+    spans: &mut [PatchSpan],
+) -> Result<(), String> {
+    spans.sort_unstable_by_key(|s| s.0);
+
+    let hits_interior = |target: u64, src_ip: Option<u64>| -> Option<(u64, u64)> {
+        let idx = spans.partition_point(|s| s.1 <= target);
+        if idx < spans.len() {
+            let (s0, s1, own_edge) = spans[idx];
+            if target > s0 && target < s1 {
+                if src_ip.is_some_and(|source| own_edge == Some((source, target))) {
+                    return None;
+                }
+                return Some((s0, s1));
+            }
+        }
+        None
+    };
+
+    for &(b, e, _) in pdata_entries {
+        if let Some((s0, s1)) = hits_interior(b as u64, None) {
+            return Err(format!(".pdata begin {b:#x} lands inside patch span [{s0:#x}, {s1:#x})"));
+        }
+        if let Some((s0, s1)) = hits_interior(e as u64, None) {
+            return Err(format!(".pdata end {e:#x} splits patch span [{s0:#x}, {s1:#x})"));
+        }
+    }
+    for &(cb, ce) in chained_entries {
+        if let Some((s0, s1)) = hits_interior(cb as u64, None) {
+            return Err(format!("chained unwind begin {cb:#x} lands inside patch span [{s0:#x}, {s1:#x})"));
+        }
+        if let Some((s0, s1)) = hits_interior(ce as u64, None) {
+            return Err(format!("chained unwind end {ce:#x} splits patch span [{s0:#x}, {s1:#x})"));
+        }
+    }
+
+    for &(sec_rva, bytes) in code_sections {
+        let sec_start = sec_rva as usize;
+        let sec_end = sec_start + bytes.len();
+        check_in_parts(pdata_entries, |functions| {
+            for &(fb, fe, _) in functions {
+                let fb_u = fb as usize;
+                let fe_u = fe as usize;
+                if fb_u < sec_start || fe_u > sec_end || fe_u <= fb_u {
+                    continue;
+                }
+                // Linear sweep of the function: stop at the first invalid or truncated instruction.
+                let slice = &bytes[(fb_u - sec_start)..(fe_u - sec_start)];
+                let mut pos = 0usize;
+                while pos < slice.len() {
+                    let ip = (fb_u + pos) as u64;
+                    let Some(ins) = x86::decode(&slice[pos..], ip) else {
+                        break;
+                    };
+                    if let Some(tgt) = ins.target {
+                        if let Some((s0, s1)) = hits_interior(tgt, Some(ip)) {
+                            return Err(format!(
+                                "branch at {ip:#x} targets {tgt:#x} inside patch span [{s0:#x}, {s1:#x})"
+                            ));
+                        }
+                    }
+                    pos += ins.len;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Fewer entries than this for each thread are not worth starting one.
+const CHECK_PART: usize = 8192;
+
+/// Runs `check` across all `entries` on up to eight scoped threads, preserving first-finding order.
+fn check_in_parts<T: Sync>(
+    entries: &[T],
+    check: impl Fn(&[T]) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(entries.len() / CHECK_PART);
+    if threads < 2 {
+        return check(entries);
+    }
+    let check = &check;
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = entries
+            .chunks(entries.len().div_ceil(threads))
+            .map(|run| {
+                let thread = std::thread::Builder::new().name("pocketvin-patch-check".into());
+                thread.spawn_scoped(scope, move || check(run)).map_err(|_| run)
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| match run {
+                Ok(thread) => thread.join().unwrap_or_else(|_| Err("the check stopped with a panic".into())),
+                Err(run) => check(run),
+            })
+            .collect()
+    })
+}
+
+/// # Safety
+/// `base..base + size` is the mapped retail title image before title threads start.
+unsafe fn verify_image_cas_targets(
+    base: usize,
+    size: usize,
+    info: &pengvin_pe::ImageInfo,
+) -> Result<(), String> {
+    // SAFETY: forwarded from caller.
+    unsafe {
+        verify_image_patch_targets(base, size, info, |code, pdata, chained| {
+            verify_cas_spans_no_interior_targets(code, pdata, chained, &CAS_SITES)
+        })
+    }
+}
+
+/// # Safety
+/// `base..base + size` is the mapped retail title image before title threads start.
+unsafe fn verify_image_patch_targets(
+    base: usize,
+    size: usize,
+    info: &pengvin_pe::ImageInfo,
+    verify: impl FnOnce(&[(u32, &[u8])], &[(u32, u32, u32)], &[(u32, u32)]) -> Result<(), String>,
+) -> Result<(), String> {
+    const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+    const UNW_FLAG_CHAININFO: u8 = 0x04;
+
+    let mapped_end = info
+        .sections
+        .iter()
+        .filter_map(|s| (s.rva as usize).checked_add(s.virtual_size as usize))
+        .max()
+        .unwrap_or(0)
+        .min(size);
+    let mut pdata_entries: Vec<(u32, u32, u32)> = Vec::new();
+    let mut chained_entries: Vec<(u32, u32)> = Vec::new();
+    if let Some(psec) = info.sections.iter().find(|s| s.name == ".pdata") {
+        let len = psec.virtual_size as usize;
+        let end = (psec.rva as usize)
+            .checked_add(len)
+            .ok_or_else(|| ".pdata section overflows address space".to_owned())?;
+        if end > size {
+            return Err(".pdata section lies outside mapped image".to_owned());
+        }
+        // SAFETY: `.pdata` bounds verified against `base..base + size` before title threads start.
+        let bytes = unsafe { std::slice::from_raw_parts((base + psec.rva as usize) as *const u8, len) };
+        for chunk in bytes.chunks_exact(12) {
+            let b = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+            let e = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
+            let u = u32::from_le_bytes(chunk[8..12].try_into().unwrap());
+            if b == 0 && e == 0 {
+                break;
+            }
+            if e > b {
+                pdata_entries.push((b, e, u));
+                if u != 0 && (u as usize).checked_add(16).is_some_and(|uend| uend <= mapped_end) {
+                    // SAFETY: `u..u + 16` lies inside `mapped_end <= size`.
+                    let hdr = unsafe { std::slice::from_raw_parts((base + u as usize) as *const u8, 4) };
+                    let flags = hdr[0] >> 3;
+                    if flags & UNW_FLAG_CHAININFO != 0 {
+                        let code_count = hdr[2] as usize;
+                        let aligned_codes = (code_count + 1) & !1;
+                        if let Some(chain_off) = (u as usize).checked_add(4 + aligned_codes * 2) {
+                            if chain_off.checked_add(12).is_some_and(|cend| cend <= mapped_end) {
+                                // SAFETY: `chain_off..chain_off + 12` lies inside `mapped_end <= size`.
+                                let cbytes = unsafe {
+                                    std::slice::from_raw_parts((base + chain_off) as *const u8, 12)
+                                };
+                                let cb = u32::from_le_bytes(cbytes[0..4].try_into().unwrap());
+                                let ce = u32::from_le_bytes(cbytes[4..8].try_into().unwrap());
+                                if ce > cb {
+                                    chained_entries.push((cb, ce));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut code_sections: Vec<(u32, &[u8])> = Vec::new();
+    for s in info.sections.iter().filter(|s| s.characteristics & SCN_MEM_EXECUTE != 0) {
+        let len = s.virtual_size as usize;
+        let end = (s.rva as usize)
+            .checked_add(len)
+            .ok_or_else(|| format!("section {} overflows address space", s.name))?;
+        if end > size {
+            return Err(format!("executable section {} lies outside mapped image", s.name));
+        }
+        // SAFETY: executable section bounds verified against `base..base + size`.
+        let slice = unsafe { std::slice::from_raw_parts((base + s.rva as usize) as *const u8, len) };
+        code_sections.push((s.rva, slice));
+    }
+
+    verify(&code_sections, &pdata_entries, &chained_entries)
+}
+
+/// Phase 1 of the CAS patch: verify bounds and exact retail bytes for all 44 spans.
+///
+/// # Safety
+/// `base..base + size` is the mapped retail title image before title threads start.
+unsafe fn cas_sites_match(base: usize, size: usize) -> Result<(), usize> {
+    for site in &CAS_SITES {
+        if site.expected.len() != site.patch.len() {
+            return Err(site.lea_rva);
+        }
+        if !site.span_rva.checked_add(site.expected.len()).is_some_and(|end| end <= size) {
+            return Err(site.lea_rva);
+        }
+        // SAFETY: bounds verified against `base..base + size`.
+        let current = unsafe {
+            std::slice::from_raw_parts((base + site.span_rva) as *const u8, site.expected.len())
+        };
+        if current != site.expected {
+            return Err(site.lea_rva);
+        }
+    }
+    Ok(())
+}
+
+/// # Safety
+/// `base..base + size` is the mapped retail title image and no title thread runs yet.
+unsafe fn install_cas_to_lock_add(base: usize, size: usize, info: &pengvin_pe::ImageInfo) {
+    // Phase 0: full-image `.pdata` + unwind chains + executable sections interior-target proof.
+    // SAFETY: forwarded from caller.
+    if let Err(reason) = unsafe { verify_image_cas_targets(base, size, info) } {
+        tracing::warn!(
+            reason = %reason,
+            "title_opt: CAS interior-branch/unwind check failed; aborting all 44 patches"
+        );
+        return;
+    }
+
+    // Phase 1: transactionally verify every span before mutating a single byte.
+    // SAFETY: forwarded from caller.
+    if let Err(lea_rva) = unsafe { cas_sites_match(base, size) } {
+        tracing::warn!(
+            lea_rva = format_args!("{lea_rva:#x}"),
+            "title_opt: CAS site byte mismatch; aborting all 44 patches transactionally"
+        );
+        return;
+    }
+
+    // Phase 2: commit all 44 patches, rolling back every prior write on any failure.
+    let mut applied: Vec<&CasSite> = Vec::with_capacity(CAS_SITES.len());
+    let mut direct_add = 0usize;
+    let mut xadd_full = 0usize;
+    let mut xadd_nocmp = 0usize;
+    for site in &CAS_SITES {
+        // SAFETY: verified whole-instruction spans with zero external interior branches or unwind
+        // entries, written before title threads start.
+        match unsafe { pengvin_loader::detour::patch(base + site.span_rva, site.expected, site.patch) } {
+            Ok(()) => {
+                applied.push(site);
+                match site.kind {
+                    CasPatchKind::DirectAdd => direct_add += 1,
+                    CasPatchKind::XaddFull => xadd_full += 1,
+                    CasPatchKind::XaddNoCmp => xadd_nocmp += 1,
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    lea_rva = format_args!("{:#x}", site.lea_rva),
+                    error = %e,
+                    "title_opt: CAS patch failed; rolling back {} sites",
+                    applied.len()
+                );
+                for prev in applied.into_iter().rev() {
+                    // SAFETY: restoring verified bytes written above.
+                    let _ = unsafe {
+                        pengvin_loader::detour::patch(base + prev.span_rva, prev.patch, prev.expected)
+                    };
+                }
+                return;
+            }
+        }
+    }
+
+    tracing::info!(
+        total = applied.len(),
+        direct_add,
+        xadd_full,
+        xadd_nocmp,
+        "title_opt: 44-site [gfxContext+0x12198] CAS -> LOCK ADD/XADD active (POCKETVIN_TITLE_OPT_CAS_ADD=1)"
+    );
+}
+
+// x86-decoder-begin
+/// Minimal x86-64 (64-bit mode) instruction length decoder.
+///
+/// Kept self-contained (zero extra crate calls in the linear sweep) so the interior-branch proof the
+/// patches above rely on decodes with this instead: lengths, the lock and
+/// REX prefixes, the opcode map and byte, where the ModRM byte and the
+/// immediate lie, and the target of a direct near branch or call
+/// (`jcc`/`jmp`/`call` rel8/rel32, `loop*`/`jrcxz`). Byte-for-byte parity
+/// with `iced-x86` 1.22 on every `.pdata` function of the retail image was
+/// checked offline (Wave 9I). `None` is an invalid or truncated instruction.
+#[cfg_attr(not(test), allow(dead_code))]
+mod x86 {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Insn {
+        pub len: usize,
+        pub lock: bool,
+        /// The REX byte in effect (0 without one).
+        pub rex: u8,
+        /// 0: one-byte map, 1: `0F`, 2: `0F 38`, 3: `0F 3A` (also the VEX/EVEX map).
+        pub map: u8,
+        pub vex: bool,
+        pub opcode: u8,
+        /// Offset of the ModRM byte, if the instruction has one.
+        pub modrm_at: Option<usize>,
+        /// Offset and size of the immediate (or relative displacement).
+        pub imm_at: usize,
+        pub imm_len: usize,
+        /// Target of a direct near branch or call.
+        pub target: Option<u64>,
+    }
+
+    impl Insn {
+        pub fn modrm(&self, code: &[u8]) -> Option<u8> {
+            self.modrm_at.map(|at| code[at])
+        }
+
+        /// The memory operand as `(base, index, scale, disp)` register
+        /// numbers (`0..16`, `None` for none; base 16 means RIP).
+        pub fn memory(&self, code: &[u8]) -> Option<(Option<u8>, Option<u8>, u8, i64)> {
+            let at = self.modrm_at?;
+            let modrm = code[at];
+            let (md, rm) = (modrm >> 6, modrm & 7);
+            if md == 3 {
+                return None;
+            }
+            let rex_b = (self.rex & 1) << 3;
+            let rex_x = (self.rex & 2) << 2;
+            let mut p = at + 1;
+            let (mut base, mut index, mut scale) = (Some(rm | rex_b), None, 1u8);
+            if rm == 4 {
+                let sib = code[p];
+                p += 1;
+                scale = 1 << (sib >> 6);
+                let idx = ((sib >> 3) & 7) | rex_x;
+                index = (idx != 4).then_some(idx);
+                base = if sib & 7 == 5 && md == 0 { None } else { Some((sib & 7) | rex_b) };
+            } else if rm == 5 && md == 0 {
+                base = Some(16);
+            }
+            let disp = match md {
+                1 => i64::from(code[p] as i8),
+                2 => i64::from(i32::from_le_bytes(code[p..p + 4].try_into().ok()?)),
+                _ if base.is_none() || base == Some(16) => i64::from(i32::from_le_bytes(code[p..p + 4].try_into().ok()?)),
+                _ => 0,
+            };
+            Some((base, index, scale, disp))
+        }
+
+        /// The immediate, sign-extended.
+        pub fn imm(&self, code: &[u8]) -> i64 {
+            let b = &code[self.imm_at..self.imm_at + self.imm_len];
+            match self.imm_len {
+                1 => i64::from(b[0] as i8),
+                2 => i64::from(i16::from_le_bytes([b[0], b[1]])),
+                4 => i64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                8 => i64::from_le_bytes(b.try_into().unwrap_or([0; 8])),
+                _ => 0,
+            }
+        }
+    }
+
+    /// Size of the ModRM operand bytes (ModRM, SIB, displacement) at `at`.
+    fn modrm_len(code: &[u8], at: usize) -> Option<usize> {
+        let modrm = *code.get(at)?;
+        let (md, rm) = (modrm >> 6, modrm & 7);
+        if md == 3 {
+            return Some(1);
+        }
+        let mut n = 1;
+        if rm == 4 {
+            let sib = *code.get(at + 1)?;
+            n += 1;
+            if md == 0 && sib & 7 == 5 {
+                n += 4;
+            }
+        } else if md == 0 && rm == 5 {
+            n += 4;
+        }
+        n += match md {
+            1 => 1,
+            2 => 4,
+            _ => 0,
+        };
+        Some(n)
+    }
+
+    /// One-byte map: (has ModRM, immediate kind). Immediate kinds:
+    /// 0 none, 1 imm8, 2 imm16/32 (by operand size), 3 imm16, 4 rel8,
+    /// 5 rel32, 6 moffs, 7 imm16+imm8, 8 imm16/32/64 (`mov r, imm`),
+    /// 9 group-dependent (F6/F7: imm only for /0 and /1), 255 invalid.
+    fn one_byte(op: u8) -> (bool, u8) {
+        match op {
+            0x00..=0x3f => match op & 7 {
+                0..=3 => (true, 0),
+                4 => (false, 1),
+                5 => (false, 2),
+                // 06/07/0E/16/17/1E/1F/27/2F/37/3F: invalid in 64-bit mode
+                // (the prefixes and 0F never get here).
+                _ => (false, 255),
+            },
+            0x50..=0x5f => (false, 0),
+            0x60..=0x62 => (false, 255),
+            0x63 => (true, 0),
+            0x68 => (false, 2),
+            0x69 => (true, 2),
+            0x6a => (false, 1),
+            0x6b => (true, 1),
+            0x6c..=0x6f => (false, 0),
+            0x70..=0x7f => (false, 4),
+            0x80 | 0x83 => (true, 1),
+            0x81 => (true, 2),
+            0x82 => (false, 255),
+            0x84..=0x8f => (true, 0),
+            0x90..=0x99 | 0x9b..=0x9f => (false, 0),
+            0x9a => (false, 255),
+            0xa0..=0xa3 => (false, 6),
+            0xa4..=0xa7 | 0xaa..=0xaf => (false, 0),
+            0xa8 => (false, 1),
+            0xa9 => (false, 2),
+            0xb0..=0xb7 => (false, 1),
+            0xb8..=0xbf => (false, 8),
+            0xc0 | 0xc1 => (true, 1),
+            0xc2 => (false, 3),
+            0xc3 => (false, 0),
+            0xc6 => (true, 1),
+            0xc7 => (true, 2),
+            0xc8 => (false, 7),
+            0xc9 | 0xcb | 0xcc | 0xcf => (false, 0),
+            0xca => (false, 3),
+            0xcd => (false, 1),
+            0xd0..=0xd3 => (true, 0),
+            0xd7 => (false, 0),
+            0xd8..=0xdf => (true, 0),
+            0xe0..=0xe3 => (false, 4),
+            0xe4..=0xe7 => (false, 1),
+            0xe8 | 0xe9 => (false, 5),
+            0xeb => (false, 4),
+            0xec..=0xef => (false, 0),
+            0xf1 | 0xf4 | 0xf5 | 0xf8..=0xfd => (false, 0),
+            0xf6 | 0xf7 => (true, 9),
+            0xfe | 0xff => (true, 0),
+            _ => (false, 255),
+        }
+    }
+
+    /// `0F` map: (has ModRM, immediate kind) as [`one_byte`].
+    fn two_byte(op: u8) -> (bool, u8) {
+        match op {
+            0x00..=0x03 | 0x0d | 0x10..=0x1f | 0x20..=0x23 | 0x28..=0x2f => (true, 0),
+            0x05..=0x09 | 0x0b | 0x0e | 0x30..=0x35 | 0x37 | 0x77 => (false, 0),
+            0x0f => (true, 1),
+            0x40..=0x6f | 0x74..=0x76 | 0x78..=0x79 | 0x7c..=0x7f => (true, 0),
+            0x70..=0x73 => (true, 1),
+            0x80..=0x8f => (false, 5),
+            0x90..=0x9f => (true, 0),
+            0xa0..=0xa2 | 0xa8..=0xaa => (false, 0),
+            0xa3 | 0xa5 | 0xab | 0xad..=0xaf => (true, 0),
+            0xa4 | 0xac | 0xba => (true, 1),
+            0xb0..=0xb9 | 0xbb..=0xbf => (true, 0),
+            0xc0 | 0xc1 | 0xc3 | 0xc7 => (true, 0),
+            0xc2 | 0xc4..=0xc6 => (true, 1),
+            0xc8..=0xcf => (false, 0),
+            0xd0..=0xff => (true, 0),
+            _ => (false, 255),
+        }
+    }
+
+    fn is_legacy_prefix(b: u8) -> bool {
+        matches!(b, 0xf0 | 0xf2 | 0xf3 | 0x2e | 0x36 | 0x3e | 0x26 | 0x64 | 0x65 | 0x66 | 0x67)
+    }
+
+    /// Decodes the instruction at the start of `code`, which lies at `ip`.
+    pub fn decode(code: &[u8], ip: u64) -> Option<Insn> {
+        let code = &code[..code.len().min(15)];
+        let mut p = 0usize;
+        let (mut lock, mut opsize, mut addr32, mut rep) = (false, false, false, 0u8);
+        let mut rex = 0u8;
+        loop {
+            let b = *code.get(p)?;
+            if is_legacy_prefix(b) {
+                match b {
+                    0xf0 => lock = true,
+                    0x66 => opsize = true,
+                    0x67 => addr32 = true,
+                    0xf2 | 0xf3 => rep = b,
+                    _ => {}
+                }
+                // A REX before a legacy prefix is ignored.
+                rex = 0;
+                p += 1;
+            } else if b & 0xf0 == 0x40 {
+                rex = b;
+                p += 1;
+            } else {
+                break;
+            }
+        }
+        let rex_w = rex & 8 != 0;
+        let op0 = *code.get(p)?;
+        p += 1;
+        let mut insn = Insn {
+            len: 0,
+            lock,
+            rex,
+            map: 0,
+            vex: false,
+            opcode: op0,
+            modrm_at: None,
+            imm_at: 0,
+            imm_len: 0,
+            target: None,
+        };
+
+        // VEX (C4/C5), EVEX (62) and XOP (8F with map >= 8).
+        let xop = op0 == 0x8f && code.get(p).is_some_and(|&b| b & 0x1f >= 8);
+        if matches!(op0, 0xc4 | 0xc5 | 0x62) || xop {
+            if lock || opsize || rep != 0 || rex != 0 {
+                return None;
+            }
+            let map = match op0 {
+                0xc5 => {
+                    p += 1;
+                    1u8
+                }
+                0x62 => {
+                    let p0 = *code.get(p)?;
+                    let p1 = *code.get(p + 1)?;
+                    if p1 & 4 == 0 {
+                        return None;
+                    }
+                    p += 3;
+                    let map = p0 & 7;
+                    // Maps 5/6 (AVX512-FP16) are not decoded: no console CPU has them.
+                    if !matches!(map, 1..=3) || p0 & 8 != 0 {
+                        return None;
+                    }
+                    map
+                }
+                0xc4 => {
+                    let map = *code.get(p)? & 0x1f;
+                    if !(1..=3).contains(&map) {
+                        return None;
+                    }
+                    p += 2;
+                    map
+                }
+                _ => {
+                    let map = *code.get(p)? & 0x1f;
+                    if !(8..=10).contains(&map) {
+                        return None;
+                    }
+                    p += 2;
+                    map
+                }
+            };
+            let op = *code.get(p)?;
+            p += 1;
+            insn.vex = true;
+            insn.map = map;
+            insn.opcode = op;
+            let has_modrm = !(map == 1 && op == 0x77);
+            if has_modrm {
+                insn.modrm_at = Some(p);
+                p += modrm_len(code, p)?;
+            }
+            let imm = match map {
+                1 if matches!(op, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6) => 1,
+                3 | 8 => 1,
+                10 => 4,
+                _ => 0,
+            };
+            insn.imm_at = p;
+            insn.imm_len = imm;
+            p += imm;
+            if p > code.len() {
+                return None;
+            }
+            insn.len = p;
+            return Some(insn);
+        }
+
+        let (has_modrm, kind) = if op0 == 0x0f {
+            let op1 = *code.get(p)?;
+            p += 1;
+            match op1 {
+                0x38 => {
+                    insn.map = 2;
+                    insn.opcode = *code.get(p)?;
+                    p += 1;
+                    (true, 0)
+                }
+                0x3a => {
+                    insn.map = 3;
+                    insn.opcode = *code.get(p)?;
+                    p += 1;
+                    (true, 1)
+                }
+                _ => {
+                    insn.map = 1;
+                    insn.opcode = op1;
+                    let (m, mut k) = two_byte(op1);
+                    // SSE4a `extrq`/`insertq` with immediates.
+                    if op1 == 0x78 && (opsize || rep == 0xf2) {
+                        k = 10;
+                    }
+                    (m, k)
+                }
+            }
+        } else {
+            one_byte(op0)
+        };
+        if kind == 255 {
+            return None;
+        }
+        if has_modrm {
+            insn.modrm_at = Some(p);
+            // `mov Sreg` names only six segment registers.
+            if insn.map == 0 && matches!(op0, 0x8c | 0x8e) && (*code.get(p)? >> 3) & 7 > 5 {
+                return None;
+            }
+            p += modrm_len(code, p)?;
+        }
+        let imm = match kind {
+            0 => 0,
+            1 | 4 => 1,
+            2 => {
+                if opsize && !rex_w { 2 } else { 4 }
+            }
+            3 => 2,
+            5 => 4,
+            6 => {
+                if addr32 { 4 } else { 8 }
+            }
+            7 => 3,
+            8 => {
+                if rex_w {
+                    8
+                } else if opsize {
+                    2
+                } else {
+                    4
+                }
+            }
+            9 => {
+                let reg = (code.get(insn.modrm_at?)? >> 3) & 7;
+                match (reg, op0) {
+                    (0 | 1, 0xf6) => 1,
+                    (0 | 1, _) => {
+                        if opsize && !rex_w { 2 } else { 4 }
+                    }
+                    _ => 0,
+                }
+            }
+            10 => 2,
+            _ => return None,
+        };
+        insn.imm_at = p;
+        insn.imm_len = imm;
+        p += imm;
+        if p > code.len() {
+            return None;
+        }
+        insn.len = p;
+        if kind == 4 || kind == 5 {
+            insn.target = Some(ip.wrapping_add(p as u64).wrapping_add(insn.imm(code) as u64));
+        }
+        Some(insn)
+    }
+}
+// x86-decoder-end
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode_all(code: &[u8], ip: u64) -> Vec<(u64, x86::Insn)> {
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        while pos < code.len() {
+            let ins = x86::decode(&code[pos..], ip + pos as u64)
+                .unwrap_or_else(|| panic!("invalid instruction at {:#x}: {:02x?}", ip + pos as u64, &code[pos..]));
+            out.push((ip + pos as u64, ins));
+            pos += ins.len;
+        }
+        out
+    }
+
+    /// `nop`, `xchg ax, ax` (`66 90`) or `nop r/m` (`0F 1F /0`).
+    fn is_nop(ins: &x86::Insn) -> bool {
+        (ins.map == 0 && ins.opcode == 0x90 && ins.rex & 1 == 0) || (ins.map == 1 && ins.opcode == 0x1f)
+    }
 
     #[test]
     fn div4_sites_are_equal_length_and_disjoint() {
@@ -248,10 +1365,234 @@ mod tests {
     }
 
     #[test]
+    fn cas_sites_are_disjoint() {
+        let mut ranges: Vec<(usize, usize)> = CAS_SITES
+            .iter()
+            .map(|s| {
+                assert_eq!(s.expected.len(), s.patch.len(), "{:#x}", s.lea_rva);
+                assert!(!s.expected.is_empty());
+                (s.span_rva, s.span_rva + s.expected.len())
+            })
+            .collect();
+        ranges.sort_unstable();
+        for pair in ranges.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "overlapping CAS sites: {pair:?}");
+        }
+    }
+
+    #[test]
     fn defaults_stay_off() {
         assert!(!pengvin_apu::title_opt_enabled());
         assert!(!pengvin_apu::title_opt_div4_enabled());
         assert!(!pengvin_apu::title_opt_fast_scan_enabled());
+        assert!(!pengvin_apu::title_opt_cas_add_enabled());
+    }
+
+    #[test]
+    fn decoder_reads_the_templates_it_guards() {
+        let c = x86::decode(&[0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00], 0).unwrap();
+        assert_eq!((c.len, c.lock, c.map, c.opcode), (6, true, 1, 0xB1));
+        assert_eq!(c.memory(&[0xF0, 0x41, 0x0F, 0xB1, 0x55, 0x00]), Some((Some(13), None, 1, 0)));
+        assert_eq!(x86::decode(&[0x75, 0xED], 0x100).unwrap().target, Some(0x100 + 2 - 0x13));
+        assert_eq!(x86::decode(&[0xE8, 0x10, 0, 0, 0], 0x100).unwrap().target, Some(0x115));
+        assert_eq!(x86::decode(&[0x0F, 0x86, 0xF0, 0xFF, 0xFF, 0xFF], 0x100).unwrap().target, Some(0xF6));
+        assert_eq!(x86::decode(&[0xEB, 0x00], 0x10).unwrap().target, Some(0x12));
+        assert_eq!(x86::decode(&[0xE2, 0xFE], 0x10).unwrap().target, Some(0x10));
+        assert_eq!(x86::decode(&[0xFF, 0x25, 0, 0, 0, 0], 0).unwrap().target, None);
+        assert_eq!(x86::decode(&[0xFF, 0x25, 0, 0, 0, 0], 0).unwrap().len, 6);
+        assert_eq!(x86::decode(&[0x48, 0xB8, 1, 2, 3, 4, 5, 6, 7, 8], 0).unwrap().len, 10);
+        assert_eq!(x86::decode(&[0x48, 0x8B, 0x44, 0x24, 0x20], 0).unwrap().len, 5);
+        assert_eq!(x86::decode(&[0x48, 0x8B, 0x05, 0, 0, 0, 0], 0).unwrap().len, 7);
+        assert_eq!(x86::decode(&[0x66, 0x81, 0xC1, 0x34, 0x12], 0).unwrap().len, 5);
+        assert_eq!(x86::decode(&[0xF6, 0xC1, 0x01], 0).unwrap().len, 3);
+        assert_eq!(x86::decode(&[0xF6, 0xD1], 0).unwrap().len, 2);
+        assert_eq!(x86::decode(&[0xC5, 0xF8, 0x77], 0).unwrap().len, 3);
+        assert_eq!(x86::decode(&[0xC4, 0xE3, 0x7D, 0x18, 0xC1, 0x01], 0).unwrap().len, 6);
+        assert_eq!(x86::decode(&[0x62, 0xF1, 0x7C, 0x48, 0x10, 0x44, 0x24, 0x01], 0).unwrap().len, 8);
+        assert_eq!(x86::decode(&[0x0F, 0x18, 0x4C, 0xF7, 0x60], 0).unwrap().len, 5);
+        assert_eq!(x86::decode(&[0x06], 0), None);
+        assert_eq!(x86::decode(&[0x8E, 0xB2], 0), None);
+        assert_eq!(x86::decode(&[0xE8, 0x10, 0], 0), None);
+        assert_eq!(x86::decode(&[0x66; 15], 0), None);
+    }
+
+    #[test]
+    fn all_44_cas_sites_decode_cleanly_and_match_verified_templates() {
+        assert_eq!(CAS_SITES.len(), 44);
+        let (mut add_n, mut xadd_n, mut nocmp_n) = (0usize, 0usize, 0usize);
+        for site in &CAS_SITES {
+            let at = site.lea_rva;
+            assert_eq!(site.expected.len(), site.patch.len(), "len mismatch at {at:#x}");
+            assert!(site.delta == 0x0400_0000 || site.delta == -0x0400_0000);
+            let span = site.span_rva as u64;
+            let exp = decode_all(site.expected, span);
+            let exp_bytes = |ip: u64| &site.expected[(ip - span) as usize..];
+            let &(cmpxchg_ip, cmpxchg) = exp
+                .iter()
+                .find(|(_, i)| i.map == 1 && i.opcode == 0xB1 && i.lock)
+                .expect("expected lock cmpxchg");
+            let &(lea_ip, lea) = exp
+                .iter()
+                .find(|(ip, i)| i.map == 0 && i.opcode == 0x8D && *ip == site.lea_rva as u64)
+                .expect("expected lea at lea_rva");
+            let &(_, jne) = exp.last().unwrap();
+            assert_eq!((jne.map, jne.opcode), (0, 0x75), "jne at {at:#x}");
+            assert_eq!(jne.target, Some(site.lea_rva as u64), "jne must jump back to lea_rva at {at:#x}");
+            let cmpxchg_mem = cmpxchg.memory(exp_bytes(cmpxchg_ip)).unwrap();
+            let lea_mem = lea.memory(exp_bytes(lea_ip)).unwrap();
+            let lea_dst = ((lea.modrm(exp_bytes(lea_ip)).unwrap() >> 3) & 7) | ((lea.rex & 4) << 1);
+
+            let pat = decode_all(site.patch, span);
+            let pat_bytes = |ip: u64| &site.patch[(ip - span) as usize..];
+            let reg = |(ip, i): (u64, x86::Insn)| ((i.modrm(pat_bytes(ip)).unwrap() >> 3) & 7) | ((i.rex & 4) << 1);
+            let atomic = match site.kind {
+                CasPatchKind::DirectAdd => {
+                    add_n += 1;
+                    let (ip, add) = pat[0];
+                    assert_eq!((add.map, add.opcode, add.lock), (0, 0x81, true), "lock add at {at:#x}");
+                    assert_eq!(reg(pat[0]), 0, "/0 = add at {at:#x}");
+                    assert_eq!(add.imm_len, 4);
+                    assert_eq!(add.imm(pat_bytes(ip)) as i32, site.delta);
+                    assert!(pat[1..].iter().all(|(_, i)| is_nop(i)), "trailing nops at {at:#x}");
+                    pat[0]
+                }
+                CasPatchKind::XaddFull | CasPatchKind::XaddNoCmp => {
+                    let (ip0, mov) = pat[0];
+                    assert_eq!((mov.map, mov.opcode, mov.rex), (0, 0xB8, 0), "mov eax, imm32 at {at:#x}");
+                    assert_eq!(mov.imm(pat_bytes(ip0)) as i32, site.delta);
+                    let (_, xadd) = pat[1];
+                    assert_eq!((xadd.map, xadd.opcode, xadd.lock), (1, 0xC1, true), "lock xadd at {at:#x}");
+                    assert_eq!(reg(pat[1]), 0, "xadd source eax at {at:#x}");
+                    let (ip2, mov_ecx) = pat[2];
+                    assert_eq!((mov_ecx.map, mov_ecx.opcode, mov_ecx.rex), (0, 0x89, 0));
+                    assert_eq!(mov_ecx.modrm(pat_bytes(ip2)), Some(0xC1), "mov ecx, eax at {at:#x}");
+                    let (ip3, pat_lea) = pat[3];
+                    assert_eq!((pat_lea.map, pat_lea.opcode), (0, 0x8D));
+                    assert_eq!(reg(pat[3]), lea_dst, "lea dst reg mismatch at {at:#x}");
+                    assert_eq!(pat_lea.memory(pat_bytes(ip3)), Some(lea_mem), "lea operand mismatch at {at:#x}");
+                    let nops_from = if site.kind == CasPatchKind::XaddFull {
+                        xadd_n += 1;
+                        let (ip4, cmp) = pat[4];
+                        assert_eq!((cmp.map, cmp.opcode, cmp.rex), (0, 0x39, 0));
+                        assert_eq!(cmp.modrm(pat_bytes(ip4)), Some(0xC1), "cmp ecx, eax at {at:#x}");
+                        5
+                    } else {
+                        nocmp_n += 1;
+                        assert_eq!(site.lea_rva, 0x0325_B229);
+                        4
+                    };
+                    assert!(pat[nops_from..].iter().all(|(_, i)| is_nop(i)), "trailing nops at {at:#x}");
+                    pat[1]
+                }
+            };
+            let (ip, ins) = atomic;
+            assert_eq!(ins.memory(pat_bytes(ip)), Some(cmpxchg_mem), "mem operand mismatch at {at:#x}");
+        }
+        assert_eq!((add_n, xadd_n, nocmp_n), (12, 31, 1));
+    }
+
+    #[test]
+    fn cas_interior_branch_checker_rejects_external_jump_into_span() {
+        let site = &CAS_SITES[0];
+        let sec_rva = site.span_rva as u32;
+        let mut sec = site.expected.to_vec();
+        let jmp_ip = site.span_rva + sec.len();
+        let target = site.span_rva + 3;
+        let rel32 = (target as isize - (jmp_ip as isize + 5)) as i32;
+        sec.push(0xE9);
+        sec.extend_from_slice(&rel32.to_le_bytes());
+
+        let clean_end = sec_rva + site.expected.len() as u32;
+        assert!(
+            verify_cas_spans_no_interior_targets(
+                &[(sec_rva, &sec)],
+                &[(sec_rva, clean_end, 0)],
+                &[],
+                std::slice::from_ref(site),
+            )
+            .is_ok()
+        );
+
+        let full_end = sec_rva + sec.len() as u32;
+        assert!(
+            verify_cas_spans_no_interior_targets(
+                &[(sec_rva, &sec)],
+                &[(sec_rva, clean_end, 0), (clean_end, full_end, 0)],
+                &[],
+                std::slice::from_ref(site),
+            )
+            .is_err()
+        );
+
+        let inside = sec_rva + 4;
+        assert!(
+            verify_cas_spans_no_interior_targets(
+                &[(sec_rva, &sec)],
+                &[(inside, clean_end, 0)],
+                &[],
+                std::slice::from_ref(site),
+            )
+            .is_err()
+        );
+        assert!(
+            verify_cas_spans_no_interior_targets(
+                &[(sec_rva, &sec)],
+                &[(sec_rva, clean_end, 0)],
+                &[(inside, clean_end)],
+                std::slice::from_ref(site),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_check_in_parts_covers_every_entry_and_returns_the_first_finding() {
+        let entries: Vec<usize> = (0..CHECK_PART * 5 + 3).collect();
+        let last = entries.len() - 1;
+        let finds = |bad: &[usize]| {
+            let seen = std::sync::atomic::AtomicUsize::new(0);
+            let result = check_in_parts(&entries, |run| {
+                for entry in run {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if bad.contains(entry) {
+                        return Err(format!("{entry}"));
+                    }
+                }
+                Ok(())
+            });
+            (result, seen.into_inner())
+        };
+        assert_eq!(finds(&[]), (Ok(()), entries.len()));
+        assert_eq!(finds(&[last]).0, Err(format!("{last}")));
+        assert_eq!(finds(&[last, CHECK_PART * 2, 7]).0, Err("7".into()));
+        assert_eq!(finds(&[last, CHECK_PART * 2]).0, Err(format!("{}", CHECK_PART * 2)));
+        assert_eq!(check_in_parts(&[] as &[usize], |_| Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn scan_4da9ec0_body_decodes_to_the_proven_loops() {
+        let insns = decode_all(&SCAN_4DA9EC0_FULL_BODY, SCAN_4DA9EC0_RVA as u64);
+        let mut displaced = 0;
+        for (_, i) in insns.iter().take(3) {
+            displaced += i.len;
+            assert_eq!(i.target, None);
+        }
+        assert_eq!(displaced, SCAN_4DA9EC0_PROLOGUE.len());
+        let calls: Vec<u64> = insns
+            .iter()
+            .filter(|(_, i)| i.map == 0 && i.opcode == 0xE8)
+            .map(|(_, i)| i.target.unwrap())
+            .collect();
+        assert_eq!(calls, [SCAN_4DA9EC0_SETUP_RVA as u64, SCAN_4DA9EC0_CB_RVA as u64, SCAN_4DA9EC0_CB_RVA as u64]);
+        let end = (SCAN_4DA9EC0_RVA + SCAN_4DA9EC0_FULL_BODY.len()) as u64;
+        for (_, i) in &insns {
+            if let Some(t) = i.target {
+                if i.opcode != 0xE8 {
+                    assert!(t >= (SCAN_4DA9EC0_RVA + SCAN_4DA9EC0_PROLOGUE.len()) as u64 && t < end);
+                }
+            }
+        }
+        assert_eq!(insns.last().unwrap().1.opcode, 0xC3);
     }
 
     #[cfg(target_arch = "x86_64")]
