@@ -21,6 +21,11 @@
 //!    which hooks only the internal call at `+0x248_3991` inside `+0x248_2C70`.
 //! 5. **`rt_collector_prefetch`** (`POCKETVIN_TITLE_OPT_RT_PREFETCH=1`): bounded 4-record
 //!    `prefetcht0` lookahead in the serial RT scene collector at `+0x3262703` (bit-exact hint).
+//! 6. **`stale_job`** (`POCKETVIN_TITLE_OPT_STALE_JOB=1`): skips queued worker jobs (`+0x27EFAC`)
+//!    whose object vtable pointer lies outside `.rdata`, preventing `+0x27EFBE` crashes; coexists
+//!    with `spin_fixes.rs` (`+0x4B40` entry untouched / jump-friendly).
+//! 7. **`script_rate`** (`POCKETVIN_TITLE_OPT_SCRIPT_RATE=1`): caps the FPS returned to scripts
+//!    (`+0x3E87E6E` -> `+0x3EAF5D0`) at `60` without altering actual rendering FPS.
 //!
 //! Intentionally NOT ported: `priority_scan` (`+0x4d9_d9f0..+0x4d9_daa1` overlaps
 //! `spin_fixes.rs::MPMC_POP_AT` at `+0x4D9_DA60`) and `fast_tanf` (not bit-exact).
@@ -101,7 +106,9 @@ pub unsafe fn install(base: usize, size: usize, info: &pengvin_pe::ImageInfo) {
     let cas_add = pengvin_apu::title_opt_cas_add_enabled();
     let pso_cache = pengvin_apu::title_opt_pso_cache_enabled();
     let rt_prefetch = pengvin_apu::title_opt_rt_prefetch_enabled();
-    if !div4 && !fast_scan && !cas_add && !pso_cache && !rt_prefetch {
+    let stale_job = pengvin_apu::title_opt_stale_job_enabled();
+    let script_rate = pengvin_apu::title_opt_script_rate_enabled();
+    if !div4 && !fast_scan && !cas_add && !pso_cache && !rt_prefetch && !stale_job && !script_rate {
         return;
     }
     TITLE_BASE.store(base, Ordering::Release);
@@ -125,6 +132,14 @@ pub unsafe fn install(base: usize, size: usize, info: &pengvin_pe::ImageInfo) {
     if rt_prefetch {
         // SAFETY: forwarded from caller.
         unsafe { rt_collector::install(base, size, info) };
+    }
+    if stale_job {
+        // SAFETY: forwarded from caller.
+        unsafe { stale_job::install(base, size, info) };
+    }
+    if script_rate {
+        // SAFETY: forwarded from caller.
+        unsafe { script_rate::install(base, size) };
     }
 }
 
@@ -1961,6 +1976,178 @@ mod rt_collector {
     pub(super) unsafe fn install(_base: usize, _size: usize, _info: &pengvin_pe::ImageInfo) {}
 }
 
+mod stale_job {
+    //! Opt-in stale-object guard for the retail job worker (`+0x27_EFA9`, call `+0x27_EFAC`).
+    //! Ported from `recompdev/tequila` v2.0.0 (`stale_job.rs`, GPL-3.0-or-later) with explicit
+    //! `extern "win64"` ABI for both Linux (Steam Deck) and Windows (ROG Ally Z1E).
+
+    #[cfg(target_arch = "x86_64")]
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::holds;
+
+    pub(super) const WORKER: usize = 0x27_EFA9;
+    #[rustfmt::skip]
+    pub(super) const WORKER_CODE: [u8; 32] = [
+        0x4C, 0x89, 0xE9,             // mov rcx, r13 (object + 0x10)
+        0xE8, 0x8F, 0x5B, 0xD8, 0xFF, // call lock
+        0x41, 0x83, 0x7F, 0x0C, 0x03, // cmp dword [r15+0x0c], 3
+        0x74, 0x09,                   // je behind method
+        0x49, 0x8B, 0x07,             // mov rax, [r15]
+        0x4C, 0x89, 0xF9,             // mov rcx, r15
+        0xFF, 0x50, 0x08,             // call [rax+8]
+        0x4C, 0x89, 0xE9,             // mov rcx, r13
+        0xE8, 0xE7, 0xEA, 0xB1, 0x04, // call unlock
+    ];
+    pub(super) const CALL_AT: usize = 3;
+    pub(super) const CALL: [u8; 5] = [0xE8, 0x8F, 0x5B, 0xD8, 0xFF];
+    pub(super) const LOCK: usize = 0x4B40;
+    pub(super) const LOCK_ENTRY: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
+    const CONSTANTS: (usize, usize) = (0x5F4_1000, 0x8A_0C0C);
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    static TABLES: AtomicUsize = AtomicUsize::new(0);
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    static TABLES_LEN: AtomicUsize = AtomicUsize::new(0);
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    static TITLES_LOCK: AtomicUsize = AtomicUsize::new(0);
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    static BEHIND: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn is_a_lock(entry: &[u8; 8]) -> bool {
+        *entry == LOCK_ENTRY || entry[0] == 0xE9 || entry[..2] == [0xFF, 0x25]
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    extern "win64" fn left_out(lock: usize, table: u64) {
+        static LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+        let n = LEFT_OUT.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::warn!(
+                object = format_args!("{:#x}", lock.wrapping_sub(0x10)),
+                table = format_args!("{table:#x}"),
+                count = n,
+                "title_opt: stale job skipped (object vtable outside .rdata)"
+            );
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(naked)]
+    extern "win64" fn take_lock(_lock: usize) {
+        core::arch::naked_asm!(
+            "mov rax, [rcx - 0x10]",
+            "sub rax, [rip + {tables}]",
+            "cmp rax, [rip + {len}]",
+            "jae 2f",
+            "jmp [rip + {lock}]",
+            "2:",
+            "mov rdx, [rcx - 0x10]",
+            "sub rsp, 0x28",
+            "call {said}",
+            "add rsp, 0x30",
+            "jmp [rip + {behind}]",
+            tables = sym TABLES,
+            len = sym TABLES_LEN,
+            lock = sym TITLES_LOCK,
+            said = sym left_out,
+            behind = sym BEHIND,
+        )
+    }
+
+    /// # Safety
+    /// `base..base + size` is the mapped retail title image and no title thread runs yet.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe fn install(base: usize, size: usize, info: &pengvin_pe::ImageInfo) {
+        let rdata_ok = info
+            .sections
+            .iter()
+            .find(|s| s.name == ".rdata")
+            .is_some_and(|s| s.rva as usize == CONSTANTS.0 && s.virtual_size as usize == CONSTANTS.1)
+            && CONSTANTS.0.checked_add(CONSTANTS.1).is_some_and(|end| end <= size);
+        // SAFETY: bounds checked by `holds`.
+        let worker_ok = unsafe { holds(base, size, WORKER, &WORKER_CODE) };
+        let lock_ok = LOCK.checked_add(LOCK_ENTRY.len()).is_some_and(|end| end <= size)
+            && {
+                // SAFETY: bounds verified above.
+                let slice = unsafe { std::slice::from_raw_parts((base + LOCK) as *const u8, LOCK_ENTRY.len()) };
+                let entry: [u8; 8] = slice.try_into().expect("8 bytes");
+                is_a_lock(&entry)
+            };
+        if !rdata_ok || !worker_ok || !lock_ok {
+            tracing::warn!(rdata_ok, worker_ok, lock_ok, "title_opt: stale_job guard skipped");
+            return;
+        }
+        TABLES.store(base + CONSTANTS.0, Ordering::Release);
+        TABLES_LEN.store(CONSTANTS.1, Ordering::Release);
+        TITLES_LOCK.store(base + LOCK, Ordering::Release);
+        BEHIND.store(base + WORKER + WORKER_CODE.len(), Ordering::Release);
+        // SAFETY: verified direct call; `take_lock` preserves the Win64 frame or skips past unlock.
+        match unsafe {
+            pengvin_loader::detour::call_site(base + WORKER + CALL_AT, &CALL, take_lock as *const () as usize)
+        } {
+            Ok(()) => tracing::info!("title_opt: stale_job guard installed (POCKETVIN_TITLE_OPT_STALE_JOB=1)"),
+            Err(err) => tracing::warn!(error = %err, "title_opt: stale_job guard skipped"),
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    pub(super) unsafe fn install(_base: usize, _size: usize, _info: &pengvin_pe::ImageInfo) {}
+}
+
+mod script_rate {
+    //! Opt-in script-reported frame-rate cap (`+0x3E8_7E6E` -> `+0x3EA_F5D0`, max `60`).
+    //! Ported from `recompdev/tequila` v2.0.0 (`script_rate.rs`, GPL-3.0-or-later) with explicit
+    //! `extern "win64"` ABI for both Linux (Steam Deck) and Windows (ROG Ally Z1E).
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::holds;
+
+    pub(super) const ASK_RVA: usize = 0x3E8_7E6E;
+    pub(super) const ASK_CALL: [u8; 5] = [0xE8, 0x5D, 0x77, 0x02, 0x00];
+    pub(super) const ASK_BYTES: [u8; 14] = [
+        0xE8, 0x5D, 0x77, 0x02, 0x00, 0x48, 0x8B, 0x4E, 0x08, 0x48, 0x98, 0x48, 0x89, 0x01,
+    ];
+    pub(super) const RATE_RVA: usize = 0x3EA_F5D0;
+    const RATE_BYTES: [u8; 14] = [
+        0x8B, 0x05, 0xD6, 0x8E, 0xA4, 0x05, 0xC5, 0xFA, 0x10, 0x0D, 0x36, 0xA8, 0x2A, 0x02,
+    ];
+    const FASTEST_MODE: i32 = 60;
+
+    static OWN: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "win64" fn rate() -> i32 {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        // SAFETY: verified retail function returning `i32` with no arguments (Win64 ABI).
+        let asked = unsafe { std::mem::transmute::<usize, unsafe extern "win64" fn() -> i32>(OWN.load(Ordering::Acquire))() };
+        let told = asked.min(FASTEST_MODE);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::info!(told, asked, "title_opt: script_rate capped script-visible FPS");
+        }
+        told
+    }
+
+    /// # Safety
+    /// `base..base + size` is the mapped retail title image and no title thread runs yet.
+    pub(super) unsafe fn install(base: usize, size: usize) {
+        // SAFETY: bounds checked by `holds`.
+        let ask_ok = unsafe { holds(base, size, ASK_RVA, &ASK_BYTES) };
+        let rate_ok = unsafe { holds(base, size, RATE_RVA, &RATE_BYTES) };
+        if !ask_ok || !rate_ok {
+            tracing::warn!(ask_ok, rate_ok, "title_opt: script_rate skipped (bounds or byte mismatch)");
+            return;
+        }
+        OWN.store(base + RATE_RVA, Ordering::Release);
+        // SAFETY: verified direct call with matching Win64 signature.
+        match unsafe { pengvin_loader::detour::call_site(base + ASK_RVA, &ASK_CALL, rate as *const () as usize) } {
+            Ok(()) => tracing::info!("title_opt: script_rate cap installed (POCKETVIN_TITLE_OPT_SCRIPT_RATE=1)"),
+            Err(err) => tracing::warn!(error = %err, "title_opt: script_rate skipped"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2507,6 +2694,8 @@ mod tests {
         assert!(!pengvin_apu::title_opt_pso_cache_enabled());
         assert!(!pengvin_apu::title_opt_pso_verify_enabled());
         assert!(!pengvin_apu::title_opt_rt_prefetch_enabled());
+        assert!(!pengvin_apu::title_opt_stale_job_enabled());
+        assert!(!pengvin_apu::title_opt_script_rate_enabled());
     }
 
     #[test]
@@ -2807,5 +2996,28 @@ mod tests {
         assert_eq!(guards.len(), 2);
         assert!(guards.iter().all(|(_, i)| i.target == Some(restore_at)));
         assert_eq!(instructions.iter().filter(|(_, i)| i.target.is_some()).count(), 2);
+    }
+
+    #[test]
+    fn stale_job_and_script_rate_sites_match_retail_layout() {
+        let rel = |from: usize, call: &[u8]| {
+            assert_eq!(call[0], 0xE8);
+            (from + 5).wrapping_add_signed(i32::from_le_bytes(call[1..5].try_into().unwrap()) as isize)
+        };
+        // stale_job call targets LOCK (+0x4B40), unlock targets +0x4D9_DAB0, state 3 skips method.
+        assert_eq!(&stale_job::WORKER_CODE[stale_job::CALL_AT..][..5], &stale_job::CALL);
+        assert_eq!(rel(stale_job::WORKER + stale_job::CALL_AT, &stale_job::CALL), stale_job::LOCK);
+        assert_eq!(rel(stale_job::WORKER + 27, &stale_job::WORKER_CODE[27..]), 0x4D9_DAB0);
+        assert_eq!(&stale_job::WORKER_CODE[13..15], &[0x74, 9]);
+        assert_eq!(&stale_job::WORKER_CODE[15 + 9..][..3], &stale_job::WORKER_CODE[..3]);
+        assert!(stale_job::is_a_lock(&stale_job::LOCK_ENTRY));
+        assert!(stale_job::is_a_lock(&[0xE9, 1, 2, 3, 4, 0xCC, 0xCC, 0xCC]));
+        assert!(stale_job::is_a_lock(&[0xFF, 0x25, 0, 0, 0, 0, 1, 2]));
+        assert!(!stale_job::is_a_lock(&[0xFF, 0x15, 0, 0, 0, 0, 1, 2]));
+        assert!(!stale_job::is_a_lock(&[0xCC; 8]));
+
+        // script_rate call matches ASK_BYTES prefix and targets RATE_RVA (+0x3EA_F5D0).
+        assert_eq!(&script_rate::ASK_BYTES[..5], &script_rate::ASK_CALL);
+        assert_eq!(rel(script_rate::ASK_RVA, &script_rate::ASK_CALL), script_rate::RATE_RVA);
     }
 }

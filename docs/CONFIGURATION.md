@@ -49,6 +49,8 @@
 | `POCKETVIN_TITLE_OPT_PSO_CACHE` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | Per-thread content-keyed 128×2 L1 cache over `+0xb5a5d0` with teardown generation tracking on `+0x2482c70` entry (`extern "win64"`; distinct from `hooks/bvh.rs` `+0x248_3991` call site). |
 | `POCKETVIN_TITLE_OPT_PSO_VERIFY` | `false` | `title_opt.rs` | Diagnostic parity check for `POCKETVIN_TITLE_OPT_PSO_CACHE` (always calls `orig` on hits and logs mismatches). Remains `false` even when `POCKETVIN_TITLE_OPT=1`. |
 | `POCKETVIN_TITLE_OPT_RT_PREFETCH` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | Bounded 4-record `prefetcht0` lookahead in the serial RT scene collector (`+0x3262703`, bit-exact hint). |
+| `POCKETVIN_TITLE_OPT_STALE_JOB` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | Skips queued worker jobs (`+0x27EFAC`) whose object vtable pointer lies outside `.rdata`, preventing `+0x27EFBE` crashes; coexists with `spin_fixes.rs` (`extern "win64"`). |
+| `POCKETVIN_TITLE_OPT_SCRIPT_RATE` | unset (uses `POCKETVIN_TITLE_OPT`) | `title_opt.rs` | Caps script-reported FPS (`+0x3E87E6E` → `+0x3EAF5D0`) at `60` without changing actual rendering FPS (`extern "win64"`). |
 
 ## 4. User-Selectable Graphics Presets (`graphics.preset`)
 Separate from core-engine `POCKETVIN_*` flags (which **never** reduce visual quality): `graphics.preset = "handheld_low"` (**Handheld Low**) is an optional, explicit user-selectable preset below `Handheld` (`Series S` base + `Low` GI/textures/vehicle textures, `max_tex_upgrades_per_frame = 3`, `grass_lod = 0.35`, `lod_scale = 0.8`, `shadow_particle_shadows = false`, `motion_blur = false`, `vrsEnabled = true`, `ssro_sample_count = 1`, `manual_mip_bias = 0.0`). Default preset selection is unchanged.

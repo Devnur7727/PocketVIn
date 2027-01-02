@@ -15,9 +15,9 @@
 | Base (`main`) | `5431e8fe083d0e3f722e3e68a18c86b11511923f` — `chore: import WingVIn v0.1.19 base (12f49f4577ebb15386f9021e3c7775c4697507d4)` |
 | Upstream sync | **WingVIn `v0.1.22`** (`a26a45f3ec0cf0886e57bbae1ba4ed9b887c51e5`, core applied via `git apply --3way` excluding `README.md`, `Cargo.toml`/`Cargo.lock` `vise` member, and `mods/vise/` sources; 589-byte `mods/vise/icon.svg` kept for `mod_builds.rs:180`; auto-updater endpoints cleared) |
 | Active branch | `handheld/core-engine` |
-| `HEAD` (`origin/handheld/core-engine`) | `305fa4e` *(follow-up commit adds `native::hash()` warmup-cache fix, `PSO_CACHE_LIFECYCLE_AUDIT.md`, `cargo check -p pengvin` CI, and doc sync)* |
-| `origin/handheld/core-engine` | `305fa4e` |
-| Commits ahead of `main` | **47** ahead, **0** behind at `305fa4e` (CI [`53162003935`](https://github.com/Devnur7727/PocketVIn/actions/runs/53162003935) **double green**) |
+| `HEAD` (pushed next) | `20103fc` + opt-in `stale_job` / `script_rate` / `TEQUILA_V2_AUDIT.md` *(49 commits ahead of `main`)* |
+| `origin/handheld/core-engine` (prior to push) | `20103fc` |
+| Commits ahead of `main` | **49** after pushing commit 49 (`20103fc` CI [`53166194045`](https://github.com/Devnur7727/PocketVIn/actions/runs/53166194045) **double green**) |
 | Rust toolchain | `1.100.1` (`rustfmt`, `clippy`, profile `minimal` — `rust-toolchain.toml`) |
 
 ---
@@ -73,7 +73,8 @@
 | 45 | `ae6f2a3` | feat | Ported opt-in 44-site `[gfxContext+0x12198]` CAS → `LOCK ADD`/`LOCK XADD` patch + self-contained `mod x86` interior-target verifier |
 | 46 | `9e0299f` | feat | Ported opt-in `+0xb5a5d0` per-thread content-keyed PSO L1 cache + `+0x2482c70` entry teardown generation hook (`extern "win64"`; CI `53160353809` double green) |
 | 47 | `305fa4e` | feat | Ported opt-in `+0x3262703` bounded 4-record RT collector `prefetcht0` lookahead (skipped overlapping `priority_scan` and non-bit-exact `fast_tanf`; CI `53162003935` double green) |
-| 48 | *(next)* | fix/docs | Fixed `native::hash()` so default PocketVIn shares WingVIn `v0.1.22` warmup stamp; added `docs/architecture/PSO_CACHE_LIFECYCLE_AUDIT.md` and synced baseline (`cargo check -p pengvin` workflow edit staged locally pending `workflow` scope) |
+| 48 | `20103fc` | fix/docs | Fixed `native::hash()` so default PocketVIn shares WingVIn `v0.1.22` warmup stamp; added `docs/architecture/PSO_CACHE_LIFECYCLE_AUDIT.md` and synced baseline (CI `53166194045` double green; `cargo check -p pengvin` workflow edit kept locally pending `workflow` scope) |
+| 49 | *(next)* | feat/docs | Ported opt-in `stale_job` (`+0x27EFAC`) and `script_rate` (`+0x3E87E6E`) from `tequila v2.0.0` (`extern "win64"`) and added `docs/architecture/TEQUILA_V2_AUDIT.md` |
 
 ---
 
@@ -94,6 +95,7 @@ Single workflow file: [`.github/workflows/pocketvin-check.yml`](../.github/workf
 
 | Run ID | SHA | Status | Conclusion | Created (UTC) |
 | --- | --- | --- | --- | --- |
+| `53166194045` | `20103fc` | `completed` | `success` | `2027-01-01T16:38:54Z` *(double green: verified `native::hash()` WingVIn warmup-compatibility fix, 17 `title_opt::tests`, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |
 | `53162003935` | `305fa4e` | `completed` | `success` | `2027-01-01T16:05:11Z` *(double green: Linux + Windows passed `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, all 17 `title_opt::tests` incl. `rt_collector`, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |
 | `53160353809` | `9e0299f` | `completed` | `success` | `2027-01-01T15:51:29Z` *(double green: Linux + Windows passed `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, all 16 `title_opt::tests` incl. 44-site CAS + PSO L1 cache, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |
 | `53156670801` | `6f4a75b` | `completed` | `success` | `2027-01-01T15:19:13Z` *(double green: Linux + Windows passed `pengvin-apu`, `dstorage::blocks::tests`, `handheld_low_tests`, `title_opt::tests`, `card::tests`, `host::tests`, 6-crate `cargo check`, and GFX11 shader compile checks)* |

@@ -1,6 +1,6 @@
 # PocketVIn Roadmap Execution Status (`M0–M18`)
 
-> Updated `2027-01-01` on `handheld/core-engine` (**47** commits ahead of `main`, 0 behind at `305fa4e`, CI [`53162003935`](https://github.com/Devnur7727/PocketVIn/actions/runs/53162003935) **double green**; commit 48 adds `native::hash()` WingVIn `v0.1.22` warmup-cache fix, `PSO_CACHE_LIFECYCLE_AUDIT.md`, and doc sync; `.github/workflows/pocketvin-check.yml` edit for `cargo check -p pengvin` + `hash_tests` awaits `workflow` OAuth scope).
+> Updated `2027-01-02` on `handheld/core-engine` (**48** commits pushed at `20103fc`, CI [`53166194045`](https://github.com/Devnur7727/PocketVIn/actions/runs/53166194045) **double green**; pushing commit 49 with opt-in `stale_job` + `script_rate` from `tequila v2.0.0` and `TEQUILA_V2_AUDIT.md`; `.github/workflows/pocketvin-check.yml` edit for `cargo check -p pengvin` + `hash_tests` stays local pending `workflow` OAuth scope).
 > No performance gains claimed; no hardware-dependent exit criteria marked done.
 
 | Milestone | Status | Primary Deliverable | Remaining Blocker / Notes |
@@ -19,13 +19,13 @@
 | **M11** — Sync & queue efficiency | **PARTIAL** | [MILESTONE_10_11_TEXTURES_AND_SYNC.md](MILESTONE_10_11_TEXTURES_AND_SYNC.md) | Dependency map complete; spin/wait timings blocked on hardware |
 | **M12** — RDNA2/RDNA3 shader coverage | **PARTIAL** | [MILESTONE_12_RDNA_SHADERS.md](MILESTONE_12_RDNA_SHADERS.md), opt-in `primary_shade_gfx11` | `primary_shade_gfx11` excluded from `native::hash()` when OFF (preserves WingVIn `v0.1.22` warmup compatibility); RDNA3 rendering validation + `vehicle.mesh` port pending |
 | **M13** — Benchmark infrastructure | **DONE (docs)** | [HANDHELD_BENCHMARK_GUIDE.md](HANDHELD_BENCHMARK_GUIDE.md), [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md) | Requires tester execution on Deck & Ally |
-| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Double-green verified (`53162003935`, `305fa4e`); `d3d12x::native::hash_tests` + `cargo check -p pengvin` workflow edit kept locally pending `workflow` OAuth scope |
+| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Double-green verified (`53166194045`, `20103fc`); commit 49 adds 18th `title_opt` unit test (`stale_job` + `script_rate`); `hash_tests` + `cargo check -p pengvin` workflow edit kept locally pending `workflow` OAuth scope |
 | **M15** — Deck & Ally hardware validation | **BLOCKED** | — | **Requires physical Steam Deck & ROG Ally Z1 Extreme** |
 | **M16** — Configuration & UX | **DONE** | [CONFIGURATION.md](CONFIGURATION.md) | Includes explicit user-selectable `graphics.preset = "handheld_low"` (`Preset::HandheldLow`; default preset unchanged) |
 | **M17** — Integration & upstream maintenance | **BLOCKED** | — | Awaits M15 hardware data |
 | **M18** — Release readiness | **BLOCKED** | — | Awaits M15 verified results before any release claim |
 
 ## Pending Hardware Validation
-1. **PSO cache lifecycle audit:** [architecture/PSO_CACHE_LIFECYCLE_AUDIT.md](architecture/PSO_CACHE_LIFECYCLE_AUDIT.md) completed read-only; keep `POCKETVIN_TITLE_OPT_PSO_CACHE=0` until tested with `POCKETVIN_TITLE_OPT_PSO_VERIFY=1` on real retail gameplay.
+1. **PSO cache & Tequila v2.0.0 audits:** [architecture/PSO_CACHE_LIFECYCLE_AUDIT.md](architecture/PSO_CACHE_LIFECYCLE_AUDIT.md) (keep `POCKETVIN_TITLE_OPT_PSO_CACHE=0` until parity-tested) and [architecture/TEQUILA_V2_AUDIT.md](architecture/TEQUILA_V2_AUDIT.md) (water-texel compute shaders + pager-walker 1 ms budget noted as follow-ups).
 2. **No-hardware note:** `fast-bcpack 0.2.0 → 0.2.1` waits for a host with `cargo` to update `Cargo.lock`. `priority_scan` (`+0x4d9_d9f0..+0x4d9_daa1`) overlaps `spin_fixes.rs::MPMC_POP_AT` (`+0x4D9_DA60`) and `fast_tanf` is not bit-exact — both intentionally skipped.
 2. **Hardware validation (M15):** run `POCKETVIN_DIAGNOSTICS=1 PENGVIN_STREAM_TELL=1` baseline + single-flag A/B sweeps on Steam Deck and ROG Ally Z1E.

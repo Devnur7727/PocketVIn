@@ -619,6 +619,22 @@ pub fn title_opt_rt_prefetch_enabled() -> bool {
     *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_RT_PREFETCH").unwrap_or_else(title_opt_enabled))
 }
 
+/// `POCKETVIN_TITLE_OPT_STALE_JOB`: opt-in stale-object guard on the job worker (`+0x27EFAC`),
+/// ported from `tequila v2.0.0` (`stale_job.rs`, `extern "win64"`). Falls back to
+/// `POCKETVIN_TITLE_OPT` when unset; always default `false`.
+pub fn title_opt_stale_job_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_STALE_JOB").unwrap_or_else(title_opt_enabled))
+}
+
+/// `POCKETVIN_TITLE_OPT_SCRIPT_RATE`: opt-in cap of script-reported FPS (`+0x3E87E6E`) at `60`
+/// without altering actual render FPS (`script_rate.rs`, `extern "win64"`). Falls back to
+/// `POCKETVIN_TITLE_OPT` when unset; always default `false`.
+pub fn title_opt_script_rate_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("POCKETVIN_TITLE_OPT_SCRIPT_RATE").unwrap_or_else(title_opt_enabled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,6 +836,8 @@ mod tests {
         assert!(!title_opt_pso_cache_enabled());
         assert!(!title_opt_pso_verify_enabled());
         assert!(!title_opt_rt_prefetch_enabled());
+        assert!(!title_opt_stale_job_enabled());
+        assert!(!title_opt_script_rate_enabled());
     }
 
     #[test]
