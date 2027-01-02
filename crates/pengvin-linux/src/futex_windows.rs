@@ -53,7 +53,20 @@ impl Bucket {
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Sleeper>> {
-        self.sleepers.lock().unwrap_or_else(|e| e.into_inner())
+        if !costs_counted() {
+            return self.sleepers.lock().unwrap_or_else(|e| e.into_inner());
+        }
+        BUCKET_STATS.lock_attempts.fetch_add(1, Ordering::Relaxed);
+        let guard = match self.sleepers.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                BUCKET_STATS.lock_contentions.fetch_add(1, Ordering::Relaxed);
+                self.sleepers.lock().unwrap_or_else(|e| e.into_inner())
+            }
+        };
+        BUCKET_STATS.max_sleepers.fetch_max(guard.len() as u64, Ordering::Relaxed);
+        guard
     }
 
     /// Puts this thread to `word`'s sleepers, unless the word has changed.
@@ -135,6 +148,78 @@ impl Cost {
 
 pub static SLEPT: Cost = Cost::new();
 pub static ALERTED: Cost = Cost::new();
+
+/// Opt-in bucket contention & fan-out counters (`PENGVIN_TEST_WAIT_COST=1`).
+struct BucketStats {
+    lock_attempts: AtomicU64,
+    lock_contentions: AtomicU64,
+    max_sleepers: AtomicU64,
+    collisions: AtomicU64,
+    wake_loops: AtomicU64,
+    wake_fanout: AtomicU64,
+    wake_max_fanout: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaitCostSnapshot {
+    pub slept_calls: u64,
+    pub slept_cycles: u64,
+    pub alerted_calls: u64,
+    pub alerted_cycles: u64,
+    pub bucket_lock_attempts: u64,
+    pub bucket_lock_contentions: u64,
+    pub bucket_max_sleepers: u64,
+    pub bucket_collisions: u64,
+    pub wake_loops: u64,
+    pub wake_fanout: u64,
+    pub wake_max_fanout: u64,
+}
+
+impl BucketStats {
+    const fn new() -> Self {
+        Self {
+            lock_attempts: AtomicU64::new(0),
+            lock_contentions: AtomicU64::new(0),
+            max_sleepers: AtomicU64::new(0),
+            collisions: AtomicU64::new(0),
+            wake_loops: AtomicU64::new(0),
+            wake_fanout: AtomicU64::new(0),
+            wake_max_fanout: AtomicU64::new(0),
+        }
+    }
+
+    fn record_wake(&self, loops: u64, woken: u64) {
+        self.wake_loops.fetch_add(loops, Ordering::Relaxed);
+        self.wake_fanout.fetch_add(woken, Ordering::Relaxed);
+        self.wake_max_fanout.fetch_max(woken, Ordering::Relaxed);
+    }
+
+    fn take(&self, slept: &Cost, alerted: &Cost) -> WaitCostSnapshot {
+        WaitCostSnapshot {
+            slept_calls: slept.calls.swap(0, Ordering::Relaxed),
+            slept_cycles: slept.cycles.swap(0, Ordering::Relaxed),
+            alerted_calls: alerted.calls.swap(0, Ordering::Relaxed),
+            alerted_cycles: alerted.cycles.swap(0, Ordering::Relaxed),
+            bucket_lock_attempts: self.lock_attempts.swap(0, Ordering::Relaxed),
+            bucket_lock_contentions: self.lock_contentions.swap(0, Ordering::Relaxed),
+            bucket_max_sleepers: self.max_sleepers.swap(0, Ordering::Relaxed),
+            bucket_collisions: self.collisions.swap(0, Ordering::Relaxed),
+            wake_loops: self.wake_loops.swap(0, Ordering::Relaxed),
+            wake_fanout: self.wake_fanout.swap(0, Ordering::Relaxed),
+            wake_max_fanout: self.wake_max_fanout.swap(0, Ordering::Relaxed),
+        }
+    }
+}
+
+static BUCKET_STATS: BucketStats = BucketStats::new();
+
+/// Takes an approximate lock-free interval snapshot via per-field `swap(0, Relaxed)`.
+/// Gated strictly by `PENGVIN_TEST_WAIT_COST=1` (separate from `POCKETVIN_DIAGNOSTICS=1` so
+/// `QueryThreadCycleTime` never runs during plain diagnostics). Logging in `feed.rs` requires both
+/// `POCKETVIN_DIAGNOSTICS=1` and `PENGVIN_TEST_WAIT_COST=1`.
+pub fn wait_cost_take() -> Option<WaitCostSnapshot> {
+    costs_counted().then(|| BUCKET_STATS.take(&SLEPT, &ALERTED))
+}
 
 pub fn costs_counted() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("PENGVIN_TEST_WAIT_COST").is_some());
@@ -269,9 +354,15 @@ pub(crate) fn wake_bitset_at(at: *const u32, n: u32, mask: u32) -> u32 {
     let at = at as usize;
     let bucket = Bucket::of(at);
     fence(Ordering::SeqCst);
+    let track = costs_counted();
     let mut woken = 0;
+    let mut loops = 0u64;
     while woken < n && bucket.count.load(Ordering::SeqCst) != 0 {
+        loops += 1;
         let mut sleepers = bucket.lock();
+        if track && sleepers.iter().any(|s| s.at != at) {
+            BUCKET_STATS.collisions.fetch_add(1, Ordering::Relaxed);
+        }
         let Some(i) = sleepers.iter().position(|s| s.at == at && s.mask & mask != 0) else {
             break;
         };
@@ -294,9 +385,50 @@ pub(crate) fn wake_bitset_at(at: *const u32, n: u32, mask: u32) -> u32 {
             }
         }
     }
+    if track && loops != 0 {
+        BUCKET_STATS.record_wake(loops, woken as u64);
+    }
     woken
 }
 
 pub(crate) fn has_waitv() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_cost_snapshot_tracks_and_resets_interval_counters() {
+        let stats = BucketStats::new();
+        let slept = Cost::new();
+        let alerted = Cost::new();
+        slept.calls.store(3, Ordering::Relaxed);
+        slept.cycles.store(900, Ordering::Relaxed);
+        alerted.calls.store(2, Ordering::Relaxed);
+        alerted.cycles.store(400, Ordering::Relaxed);
+        stats.lock_attempts.store(5, Ordering::Relaxed);
+        stats.lock_contentions.store(1, Ordering::Relaxed);
+        stats.max_sleepers.store(4, Ordering::Relaxed);
+        stats.collisions.store(2, Ordering::Relaxed);
+        stats.record_wake(3, 2);
+        stats.record_wake(5, 4);
+
+        let snap = stats.take(&slept, &alerted);
+        assert_eq!(snap.slept_calls, 3);
+        assert_eq!(snap.slept_cycles, 900);
+        assert_eq!(snap.alerted_calls, 2);
+        assert_eq!(snap.alerted_cycles, 400);
+        assert_eq!(snap.bucket_lock_attempts, 5);
+        assert_eq!(snap.bucket_lock_contentions, 1);
+        assert_eq!(snap.bucket_max_sleepers, 4);
+        assert_eq!(snap.bucket_collisions, 2);
+        assert_eq!(snap.wake_loops, 8);
+        assert_eq!(snap.wake_fanout, 6);
+        assert_eq!(snap.wake_max_fanout, 4);
+
+        let cleared = stats.take(&slept, &alerted);
+        assert_eq!(cleared, WaitCostSnapshot::default());
+    }
 }

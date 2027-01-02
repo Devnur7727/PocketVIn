@@ -1929,43 +1929,105 @@ fn refusal(loaded: Result<&str, &str>, ready: Result<(), &str>) -> String {
 /// 100 MiB parameter arena). `phase` is the guest virtual address offset within a 2 MiB page
 /// so the memfd file offset matches the guest VA phase for 2 MiB PMDs. Falls back to `None`
 /// when unsupported or tight on RAM.
+#[cfg(windows)]
+struct WinUmStats {
+    dense_pool_skipped_calls: AtomicU64,
+    dense_pool_skipped_bytes: AtomicU64,
+    dense_heap_skipped_calls: AtomicU64,
+    dense_heap_skipped_bytes: AtomicU64,
+    plain_pool_skipped_calls: AtomicU64,
+    plain_pool_skipped_bytes: AtomicU64,
+    pool_whole_reveals_flushed: AtomicU64,
+    pool_whole_reveal_ns: AtomicU64,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WinUmStatsSnapshot {
+    pub dense_pool_skipped_calls: u64,
+    pub dense_pool_skipped_bytes: u64,
+    pub dense_heap_skipped_calls: u64,
+    pub dense_heap_skipped_bytes: u64,
+    pub plain_pool_skipped_calls: u64,
+    pub plain_pool_skipped_bytes: u64,
+    pub pool_whole_reveals_flushed: u64,
+    pub pool_whole_reveal_ns: u64,
+}
+
+#[cfg(windows)]
+static WIN_UM_STATS: WinUmStats = WinUmStats {
+    dense_pool_skipped_calls: AtomicU64::new(0),
+    dense_pool_skipped_bytes: AtomicU64::new(0),
+    dense_heap_skipped_calls: AtomicU64::new(0),
+    dense_heap_skipped_bytes: AtomicU64::new(0),
+    plain_pool_skipped_calls: AtomicU64::new(0),
+    plain_pool_skipped_bytes: AtomicU64::new(0),
+    pool_whole_reveals_flushed: AtomicU64::new(0),
+    pool_whole_reveal_ns: AtomicU64::new(0),
+};
+
+/// Takes an approximate lock-free interval snapshot via per-field `swap(0, Relaxed)`
+/// (increments are never lost; cross-field boundaries can straddle a concurrent update).
+#[cfg(windows)]
+pub(crate) fn win_um_stats_take() -> Option<WinUmStatsSnapshot> {
+    pengvin_apu::diagnostics_enabled().then(|| WinUmStatsSnapshot {
+        dense_pool_skipped_calls: WIN_UM_STATS.dense_pool_skipped_calls.swap(0, Ordering::Relaxed),
+        dense_pool_skipped_bytes: WIN_UM_STATS.dense_pool_skipped_bytes.swap(0, Ordering::Relaxed),
+        dense_heap_skipped_calls: WIN_UM_STATS.dense_heap_skipped_calls.swap(0, Ordering::Relaxed),
+        dense_heap_skipped_bytes: WIN_UM_STATS.dense_heap_skipped_bytes.swap(0, Ordering::Relaxed),
+        plain_pool_skipped_calls: WIN_UM_STATS.plain_pool_skipped_calls.swap(0, Ordering::Relaxed),
+        plain_pool_skipped_bytes: WIN_UM_STATS.plain_pool_skipped_bytes.swap(0, Ordering::Relaxed),
+        pool_whole_reveals_flushed: WIN_UM_STATS.pool_whole_reveals_flushed.swap(0, Ordering::Relaxed),
+        pool_whole_reveal_ns: WIN_UM_STATS.pool_whole_reveal_ns.swap(0, Ordering::Relaxed),
+    })
+}
+
 pub fn dense_pool(bytes: u64, phase: u64, origin: Origin) -> Option<(u32, usize)> {
     let um = get()?;
-    if !um.provider.shows_device_memory
-        || um.door.ordered_moves()
-        || !um.ctx.extensions.dma_buf
-        || um.ram_side_full(bytes, 0, origin)
+    #[cfg(windows)]
     {
+        if pengvin_apu::diagnostics_enabled() {
+            WIN_UM_STATS.dense_pool_skipped_calls.fetch_add(1, Ordering::Relaxed);
+            WIN_UM_STATS.dense_pool_skipped_bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+        let _ = (phase, origin, um);
         return None;
     }
-    #[cfg(windows)]
-    let (name, cpu) = None.filter(|_| phase != 0)?;
     #[cfg(unix)]
-    let (name, cpu) = um.dense_named_pool(bytes, phase)?;
-    let mut state = um.state();
-    let id = state
-        .pools
-        .iter()
-        .position(|p| p.is_none())
-        .unwrap_or(state.pools.len());
-    let pool = Some(Pool {
-        origin,
-        name,
-        vram: false,
-        bytes,
-        views: 0,
-        dead: false,
-        want_card: false,
-        pages: Vec::new(),
-        places: Vec::new(),
-    });
-    if id == state.pools.len() {
-        state.pools.push(pool);
-    } else {
-        state.pools[id] = pool;
+    {
+        if !um.provider.shows_device_memory
+            || um.door.ordered_moves()
+            || !um.ctx.extensions.dma_buf
+            || um.ram_side_full(bytes, 0, origin)
+        {
+            return None;
+        }
+        let (name, cpu) = um.dense_named_pool(bytes, phase)?;
+        let mut state = um.state();
+        let id = state
+            .pools
+            .iter()
+            .position(|p| p.is_none())
+            .unwrap_or(state.pools.len());
+        let pool = Some(Pool {
+            origin,
+            name,
+            vram: false,
+            bytes,
+            views: 0,
+            dead: false,
+            want_card: false,
+            pages: Vec::new(),
+            places: Vec::new(),
+        });
+        if id == state.pools.len() {
+            state.pools.push(pool);
+        } else {
+            state.pools[id] = pool;
+        }
+        drop(state);
+        Some((id as u32, cpu))
     }
-    drop(state);
-    Some((id as u32, cpu))
 }
 
 pub fn pool(bytes: u64, combined: bool, paged: bool, origin: Origin) -> Option<(u32, usize)> {
@@ -1986,7 +2048,12 @@ pub fn pool_whole(bytes: u64, at: usize, origin: Origin) -> Option<u32> {
         let len = bytes as usize;
         if pengvin_linux::mem::any_lent(at, len) || pengvin_linux::mem::shown_any(at, len) {
             // The earlier pool there is hidden and freed only once that is bound.
+            let t0 = pengvin_apu::diagnostics_enabled().then(std::time::Instant::now);
             flush_pending_reveals();
+            if let Some(t0) = t0 {
+                WIN_UM_STATS.pool_whole_reveals_flushed.fetch_add(1, Ordering::Relaxed);
+                WIN_UM_STATS.pool_whole_reveal_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            }
         }
         return crate::vk::placed::asked(at, make);
     }
@@ -2076,7 +2143,13 @@ fn pool_leaving(bytes: u64, combined: bool, paged: bool, spare: u64, origin: Ori
         #[cfg(unix)]
         let shared = dense.then(|| um.dense_heap(bytes)).flatten();
         #[cfg(windows)]
-        let shared = None.filter(|_| dense);
+        let shared = {
+            if dense && pengvin_apu::diagnostics_enabled() {
+                WIN_UM_STATS.dense_heap_skipped_calls.fetch_add(1, Ordering::Relaxed);
+                WIN_UM_STATS.dense_heap_skipped_bytes.fetch_add(bytes, Ordering::Relaxed);
+            }
+            None.filter(|_| dense)
+        };
         shared
             .or_else(|| um.made(bytes, home, paged))
             .map(|(name, cpu)| (name, cpu, false))
@@ -2116,7 +2189,11 @@ fn pool_leaving(bytes: u64, combined: bool, paged: bool, spare: u64, origin: Ori
 }
 
 #[cfg(windows)]
-pub fn plain_pool(_bytes: u64, _origin: Origin) -> Option<(u32, usize)> {
+pub fn plain_pool(bytes: u64, _origin: Origin) -> Option<(u32, usize)> {
+    if pengvin_apu::diagnostics_enabled() {
+        WIN_UM_STATS.plain_pool_skipped_calls.fetch_add(1, Ordering::Relaxed);
+        WIN_UM_STATS.plain_pool_skipped_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
     None
 }
 

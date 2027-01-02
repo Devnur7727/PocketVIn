@@ -3362,6 +3362,10 @@ pub mod dirty {
                     let mut old = 0;
                     // SAFETY: contiguous committed writable pages in one view.
                     let mut guard = || unsafe { winapi::VirtualProtect(at as *mut c_void, stop - at, winapi::PAGE_READONLY, &mut old) } != 0;
+                    if dirty_stats_enabled() {
+                        DIRTY_STATS.rearm_vp_calls.fetch_add(1, Ordering::Relaxed);
+                        DIRTY_STATS.rearm_pages.fetch_add(((stop - at) / PAGE) as u64, Ordering::Relaxed);
+                    }
                     if !guard() && !(super::large::any() && super::small_view(at, &open) && guard()) {
                         return Err(Refusal::Kernel(io::Error::last_os_error().raw_os_error().unwrap_or(0)));
                     }
@@ -3416,6 +3420,130 @@ pub mod dirty {
     static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
     static UNPROTECTED: AtomicBool = AtomicBool::new(false);
 
+    /// Lock-free opt-in Windows dirty-tracking telemetry (active only under
+    /// `POCKETVIN_DIAGNOSTICS=1` or `PENGVIN_TEST_WRITE_FAULTS=1`).
+    pub struct DirtyStats {
+        veh_faults: AtomicU64,
+        veh_slots_scanned: AtomicU64,
+        veh_max_slots: AtomicU64,
+        veh_misses: AtomicU64,
+        veh_unprotect_calls: AtomicU64,
+        get_write_watch_calls: AtomicU64,
+        get_write_watch_pages: AtomicU64,
+        bitmap_drain_pages: AtomicU64,
+        rearm_vp_calls: AtomicU64,
+        rearm_pages: AtomicU64,
+        drain_ns: AtomicU64,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct DirtyStatsSnapshot {
+        pub veh_faults: u64,
+        pub veh_slots_scanned: u64,
+        pub veh_max_slots: u64,
+        pub veh_misses: u64,
+        pub veh_unprotect_calls: u64,
+        pub get_write_watch_calls: u64,
+        pub get_write_watch_pages: u64,
+        pub bitmap_drain_pages: u64,
+        pub rearm_vp_calls: u64,
+        pub rearm_pages: u64,
+        pub drain_ns: u64,
+    }
+
+    impl DirtyStats {
+        const fn new() -> Self {
+            Self {
+                veh_faults: AtomicU64::new(0),
+                veh_slots_scanned: AtomicU64::new(0),
+                veh_max_slots: AtomicU64::new(0),
+                veh_misses: AtomicU64::new(0),
+                veh_unprotect_calls: AtomicU64::new(0),
+                get_write_watch_calls: AtomicU64::new(0),
+                get_write_watch_pages: AtomicU64::new(0),
+                bitmap_drain_pages: AtomicU64::new(0),
+                rearm_vp_calls: AtomicU64::new(0),
+                rearm_pages: AtomicU64::new(0),
+                drain_ns: AtomicU64::new(0),
+            }
+        }
+
+        fn record_veh_scan(&self, scanned: u64, matched: bool) {
+            self.veh_slots_scanned.fetch_add(scanned, Ordering::Relaxed);
+            self.veh_max_slots.fetch_max(scanned, Ordering::Relaxed);
+            if matched {
+                self.veh_faults.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.veh_misses.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        fn take(&self) -> DirtyStatsSnapshot {
+            DirtyStatsSnapshot {
+                veh_faults: self.veh_faults.swap(0, Ordering::Relaxed),
+                veh_slots_scanned: self.veh_slots_scanned.swap(0, Ordering::Relaxed),
+                veh_max_slots: self.veh_max_slots.swap(0, Ordering::Relaxed),
+                veh_misses: self.veh_misses.swap(0, Ordering::Relaxed),
+                veh_unprotect_calls: self.veh_unprotect_calls.swap(0, Ordering::Relaxed),
+                get_write_watch_calls: self.get_write_watch_calls.swap(0, Ordering::Relaxed),
+                get_write_watch_pages: self.get_write_watch_pages.swap(0, Ordering::Relaxed),
+                bitmap_drain_pages: self.bitmap_drain_pages.swap(0, Ordering::Relaxed),
+                rearm_vp_calls: self.rearm_vp_calls.swap(0, Ordering::Relaxed),
+                rearm_pages: self.rearm_pages.swap(0, Ordering::Relaxed),
+                drain_ns: self.drain_ns.swap(0, Ordering::Relaxed),
+            }
+        }
+    }
+
+    static DIRTY_STATS: DirtyStats = DirtyStats::new();
+
+    pub fn dirty_stats_enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            pengvin_apu::diagnostics_enabled() || std::env::var_os("PENGVIN_TEST_WRITE_FAULTS").is_some()
+        })
+    }
+
+    /// Takes an approximate lock-free interval snapshot via per-field `swap(0, Relaxed)`.
+    /// Concurrent increments are never lost (they land in this or the next window), though
+    /// cross-field boundaries within one snapshot can straddle a concurrent update.
+    pub fn dirty_stats_take() -> Option<DirtyStatsSnapshot> {
+        dirty_stats_enabled().then(|| DIRTY_STATS.take())
+    }
+
+    #[cfg(test)]
+    mod dirty_stats_tests {
+        use super::*;
+
+        #[test]
+        fn dirty_stats_snapshot_tracks_and_resets_interval_counters() {
+            let stats = DirtyStats::new();
+            stats.record_veh_scan(12, true);
+            stats.record_veh_scan(40, false);
+            stats.veh_unprotect_calls.store(1, Ordering::Relaxed);
+            stats.get_write_watch_calls.store(3, Ordering::Relaxed);
+            stats.get_write_watch_pages.store(64, Ordering::Relaxed);
+            stats.bitmap_drain_pages.store(9, Ordering::Relaxed);
+            stats.rearm_vp_calls.store(2, Ordering::Relaxed);
+            stats.rearm_pages.store(9, Ordering::Relaxed);
+            stats.drain_ns.store(5000, Ordering::Relaxed);
+
+            let snap = stats.take();
+            assert_eq!(snap.veh_faults, 1);
+            assert_eq!(snap.veh_misses, 1);
+            assert_eq!(snap.veh_slots_scanned, 52);
+            assert_eq!(snap.veh_max_slots, 40);
+            assert_eq!(snap.veh_unprotect_calls, 1);
+            assert_eq!(snap.get_write_watch_calls, 3);
+            assert_eq!(snap.get_write_watch_pages, 64);
+            assert_eq!(snap.bitmap_drain_pages, 9);
+            assert_eq!(snap.rearm_vp_calls, 2);
+            assert_eq!(snap.rearm_pages, 9);
+            assert_eq!(snap.drain_ns, 5000);
+            assert_eq!(stats.take(), DirtyStatsSnapshot::default());
+        }
+    }
+
     // Only scan slots that have been used. Each graphics pool can own a watch.
     const MAX_FAST: usize = 4096;
     static USED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -3431,7 +3559,10 @@ pub mod dirty {
         }
         let addr = record.ExceptionInformation[1];
         let page = addr & !(PAGE - 1);
+        let track = dirty_stats_enabled();
+        let mut scanned = 0u64;
         for slot in &FAST_SLOTS[..USED.load(Ordering::Acquire)] {
+            scanned += 1;
             let ptr = slot.load(Ordering::Acquire);
             if ptr == 0 {
                 continue;
@@ -3442,15 +3573,27 @@ pub mod dirty {
                 let idx = (page - reg.base) / PAGE;
                 let bit = 1u64 << (idx % 64);
                 if reg.writable[idx / 64].load(Ordering::Acquire) & bit == 0 {
+                    if track {
+                        DIRTY_STATS.record_veh_scan(scanned, false);
+                    }
                     return false;
                 }
                 let mut old = 0u32;
+                if track {
+                    DIRTY_STATS.veh_unprotect_calls.fetch_add(1, Ordering::Relaxed);
+                }
                 // SAFETY: the page was writable before we armed the watch.
                 if unsafe { winapi::VirtualProtect(page as *mut c_void, PAGE, winapi::PAGE_READWRITE, &mut old) } == 0 {
+                    if track {
+                        DIRTY_STATS.record_veh_scan(scanned, false);
+                    }
                     return false;
                 }
                 reg.mark(idx / 64, bit);
                 FAULTS_TAKEN.fetch_add(1, Ordering::Relaxed);
+                if track {
+                    DIRTY_STATS.record_veh_scan(scanned, true);
+                }
                 if let Some(who) = &*COUNTED {
                     let at = _ctx.Rip as usize;
                     let first = at.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52;
@@ -3465,6 +3608,9 @@ pub mod dirty {
                 }
                 return true;
             }
+        }
+        if track {
+            DIRTY_STATS.record_veh_scan(scanned, false);
         }
         false
     }
@@ -3597,6 +3743,8 @@ pub mod dirty {
         }
         let start = at & !(PAGE - 1);
         let end = at.saturating_add(len).next_multiple_of(PAGE);
+        let track = dirty_stats_enabled();
+        let drain_started = track.then(std::time::Instant::now);
         let g = WATCHES.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Written::default();
         let mut covered = 0;
@@ -3639,7 +3787,14 @@ pub mod dirty {
                         )
                     };
                     if rc != 0 {
+                        if let Some(t0) = drain_started {
+                            DIRTY_STATS.drain_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        }
                         return Err(Refusal::Kernel(rc as i32));
+                    }
+                    if track {
+                        DIRTY_STATS.get_write_watch_calls.fetch_add(1, Ordering::Relaxed);
+                        DIRTY_STATS.get_write_watch_pages.fetch_add(count as u64, Ordering::Relaxed);
                     }
                     if count == 0 {
                         break;
@@ -3692,11 +3847,25 @@ pub mod dirty {
                     let index = (page - reg.base) / PAGE;
                     reg.mark(index / 64, 1 << (index % 64));
                 }
+                if let Some(t0) = drain_started {
+                    DIRTY_STATS.drain_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
                 return Err(why);
             }
+            if track {
+                DIRTY_STATS
+                    .bitmap_drain_pages
+                    .fetch_add((out.pages.len() - first_page) as u64, Ordering::Relaxed);
+            }
             if out.stopped != 0 {
+                if let Some(t0) = drain_started {
+                    DIRTY_STATS.drain_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
                 return Ok(out);
             }
+        }
+        if let Some(t0) = drain_started {
+            DIRTY_STATS.drain_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
         if covered != end - start {
             return Err(Refusal::NotWatched);

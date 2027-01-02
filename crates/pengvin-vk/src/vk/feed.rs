@@ -839,6 +839,54 @@ fn diag_record(
             residency_settle_ms_5s = format_args!("{:.2}", settle_ns_5s as f64 / 1e6),
             "pocketvin feed + coordinator diagnostics (5s interval + cumulative totals)"
         );
+        #[cfg(windows)]
+        {
+            if let Some(win_dirty) = pengvin_linux::mem::dirty::dirty_stats_take() {
+                tracing::info!(
+                    veh_faults_5s = win_dirty.veh_faults,
+                    veh_slots_scanned_5s = win_dirty.veh_slots_scanned,
+                    veh_max_slots_5s = win_dirty.veh_max_slots,
+                    veh_misses_5s = win_dirty.veh_misses,
+                    veh_unprotect_calls_5s = win_dirty.veh_unprotect_calls,
+                    get_write_watch_calls_5s = win_dirty.get_write_watch_calls,
+                    get_write_watch_pages_5s = win_dirty.get_write_watch_pages,
+                    bitmap_drain_pages_5s = win_dirty.bitmap_drain_pages,
+                    rearm_vp_calls_5s = win_dirty.rearm_vp_calls,
+                    rearm_pages_5s = win_dirty.rearm_pages,
+                    drain_ms_5s = format_args!("{:.2}", win_dirty.drain_ns as f64 / 1e6),
+                    "pocketvin windows dirty-tracking diagnostics (5s interval)"
+                );
+            }
+            if let Some(win_wait) = pengvin_linux::futex::wait_cost_take() {
+                tracing::info!(
+                    slept_calls_5s = win_wait.slept_calls,
+                    slept_cycles_5s = win_wait.slept_cycles,
+                    alerted_calls_5s = win_wait.alerted_calls,
+                    alerted_cycles_5s = win_wait.alerted_cycles,
+                    bucket_lock_attempts_5s = win_wait.bucket_lock_attempts,
+                    bucket_lock_contentions_5s = win_wait.bucket_lock_contentions,
+                    bucket_max_sleepers_5s = win_wait.bucket_max_sleepers,
+                    bucket_collisions_5s = win_wait.bucket_collisions,
+                    wake_loops_5s = win_wait.wake_loops,
+                    wake_fanout_5s = win_wait.wake_fanout,
+                    wake_max_fanout_5s = win_wait.wake_max_fanout,
+                    "pocketvin windows futex contention diagnostics (5s interval)"
+                );
+            }
+            if let Some(win_um) = crate::um::win_um_stats_take() {
+                tracing::info!(
+                    dense_pool_skipped_calls_5s = win_um.dense_pool_skipped_calls,
+                    dense_pool_skipped_mib_5s = win_um.dense_pool_skipped_bytes >> 20,
+                    dense_heap_skipped_calls_5s = win_um.dense_heap_skipped_calls,
+                    dense_heap_skipped_mib_5s = win_um.dense_heap_skipped_bytes >> 20,
+                    plain_pool_skipped_calls_5s = win_um.plain_pool_skipped_calls,
+                    plain_pool_skipped_mib_5s = win_um.plain_pool_skipped_bytes >> 20,
+                    pool_whole_reveals_flushed_5s = win_um.pool_whole_reveals_flushed,
+                    pool_whole_reveal_ms_5s = format_args!("{:.2}", win_um.pool_whole_reveal_ns as f64 / 1e6),
+                    "pocketvin windows unified-memory fallback diagnostics (5s interval)"
+                );
+            }
+        }
         *d = FeedDiag {
             since: Some(now),
             last_coord: coord,
