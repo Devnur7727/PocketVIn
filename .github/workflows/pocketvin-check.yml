@@ -8,11 +8,14 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "crates/pengvin-apu/**"
+      - "crates/pengvin-core/**"
+      - "crates/pengvin-loader/**"
       - "crates/pengvin-linux/**"
       - "crates/pengvin-game/**"
       - "crates/pengvin-vk/**"
       - "crates/pengvin-gpu/**"
       - "crates/pengvin-hle/**"
+      - "apps/pengvin/**"
       - ".github/workflows/pocketvin-check.yml"
   workflow_dispatch:
 
@@ -29,7 +32,7 @@ jobs:
   apu-tests-and-check:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -90,14 +93,16 @@ jobs:
           cargo test -p pengvin-game --lib graphics_settings::handheld_low_tests
           cargo test -p pengvin-game --lib title_opt::tests
 
-      - name: Run pure-software feed ring and GPU detection unit tests
+      - name: Run pure-software feed ring, GPU detection, and shader hash unit tests
         run: |
           cargo test -p pengvin-vk --lib vk::feed::card::tests
           cargo test -p pengvin-vk --lib vk::host::tests
+          cargo test -p pengvin-gpu --lib d3d12x::native::hash_tests
 
-      - name: Check modified core engine crates
+      - name: Check modified core engine crates and full pengvin app
         run: |
           cargo check -p pengvin-apu -p pengvin-linux -p pengvin-game -p pengvin-vk -p pengvin-gpu -p pengvin-hle
+          cargo check -p pengvin
 
       - name: Validate candidate GFX11 shaders (compile-only, not registered)
         if: runner.os == 'Linux'

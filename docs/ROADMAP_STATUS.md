@@ -1,6 +1,6 @@
 # PocketVIn Roadmap Execution Status (`M0–M18`)
 
-> Updated `2027-01-02` on `handheld/core-engine` (**48** commits pushed at `20103fc`, CI [`53166194045`](https://github.com/Devnur7727/PocketVIn/actions/runs/53166194045) **double green**; pushing commit 49 with opt-in `stale_job` + `script_rate` from `tequila v2.0.0` and `TEQUILA_V2_AUDIT.md`; `.github/workflows/pocketvin-check.yml` edit for `cargo check -p pengvin` + `hash_tests` stays local pending `workflow` OAuth scope).
+> Updated `2027-01-02` on `handheld/core-engine` (**49** commits pushed at `d285b8a`, CI [`53257333988`](https://github.com/Devnur7727/PocketVIn/actions/runs/53257333988) **double green**; pushing commit 50 enabling `d3d12x::native::hash_tests` and full `cargo check -p pengvin` CI coverage).
 > No performance gains claimed; no hardware-dependent exit criteria marked done.
 
 | Milestone | Status | Primary Deliverable | Remaining Blocker / Notes |
@@ -19,7 +19,7 @@
 | **M11** — Sync & queue efficiency | **PARTIAL** | [MILESTONE_10_11_TEXTURES_AND_SYNC.md](MILESTONE_10_11_TEXTURES_AND_SYNC.md) | Dependency map complete; spin/wait timings blocked on hardware |
 | **M12** — RDNA2/RDNA3 shader coverage | **PARTIAL** | [MILESTONE_12_RDNA_SHADERS.md](MILESTONE_12_RDNA_SHADERS.md), opt-in `primary_shade_gfx11` | `primary_shade_gfx11` excluded from `native::hash()` when OFF (preserves WingVIn `v0.1.22` warmup compatibility); RDNA3 rendering validation + `vehicle.mesh` port pending |
 | **M13** — Benchmark infrastructure | **DONE (docs)** | [HANDHELD_BENCHMARK_GUIDE.md](HANDHELD_BENCHMARK_GUIDE.md), [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md) | Requires tester execution on Deck & Ally |
-| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Double-green verified (`53166194045`, `20103fc`); commit 49 adds 18th `title_opt` unit test (`stale_job` + `script_rate`); `hash_tests` + `cargo check -p pengvin` workflow edit kept locally pending `workflow` OAuth scope |
+| **M14** — Automated tests & CI | **DONE** | [MILESTONE_13_14_BENCH_AND_TESTS.md](MILESTONE_13_14_BENCH_AND_TESTS.md), `.github/workflows/pocketvin-check.yml` | Double-green verified (`53257333988`, `d285b8a`); commit 50 enables `d3d12x::native::hash_tests` + full `cargo check -p pengvin` on Linux & Windows |
 | **M15** — Deck & Ally hardware validation | **BLOCKED** | — | **Requires physical Steam Deck & ROG Ally Z1 Extreme** |
 | **M16** — Configuration & UX | **DONE** | [CONFIGURATION.md](CONFIGURATION.md) | Includes explicit user-selectable `graphics.preset = "handheld_low"` (`Preset::HandheldLow`; default preset unchanged) |
 | **M17** — Integration & upstream maintenance | **BLOCKED** | — | Awaits M15 hardware data |
