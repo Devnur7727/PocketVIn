@@ -74,14 +74,82 @@ Emitted from `crates/pengvin-vk/src/vk/feed.rs` (`diag_record()`).
 
 ---
 
+## Log Event: `pocketvin windows dirty-tracking diagnostics (5s interval)`
+
+Emitted on `#[cfg(windows)]` builds from `crates/pengvin-vk/src/vk/feed.rs` immediately after the feed + coordinator line when `POCKETVIN_DIAGNOSTICS=1`. Counters live in `crates/pengvin-linux/src/mem_windows.rs` (`mod dirty::DirtyStats`).
+
+- **Gating:** Collection activates when `POCKETVIN_DIAGNOSTICS=1` **or** `PENGVIN_TEST_WRITE_FAULTS` is set (cached once via `OnceLock<bool>` in `dirty_stats_enabled()`). Log emission in `feed.rs` requires `POCKETVIN_DIAGNOSTICS=1`.
+- **Snapshot semantics:** `dirty_stats_take()` resets each atomic field with `swap(0, Ordering::Relaxed)`. Concurrent increments are **never lost** (they land in the current or next window), but cross-field boundaries within one snapshot can straddle a concurrent update (approximate interval snapshot).
+
+| Field | Unit | Window | Source | What It Does **NOT** Measure |
+| --- | --- | --- | --- | --- |
+| `veh_faults_5s` | count | interval | `DirtyStats::veh_faults` | Only matched write faults that passed writability check and `VirtualProtect`; excludes misses. |
+| `veh_slots_scanned_5s` | slots | interval | `DirtyStats::veh_slots_scanned` | Total `FAST_SLOTS` entries visited across hits and misses; not CPU nanoseconds. |
+| `veh_max_slots_5s` | slots | interval peak | `DirtyStats::veh_max_slots` | Worst single-fault linear scan length during the window (reset each emit). |
+| `veh_misses_5s` | count | interval | `DirtyStats::veh_misses` | Scans returning `false` (no matching region, page not marked writable, or `VirtualProtect` failure). |
+| `veh_unprotect_calls_5s` | count | interval | `DirtyStats::veh_unprotect_calls` | `VirtualProtect(..., PAGE_READWRITE, ...)` attempts in `on_write_fault()` (including failures). |
+| `get_write_watch_calls_5s` | calls | interval | `DirtyStats::get_write_watch_calls` | Successful `GetWriteWatch` calls only (failed calls return before incrementing). |
+| `get_write_watch_pages_5s` | pages | interval | `DirtyStats::get_write_watch_pages` | Page count returned by successful `GetWriteWatch` calls; not byte volume copied by `feed.rs`. |
+| `bitmap_drain_pages_5s` | pages | interval | `DirtyStats::bitmap_drain_pages` | Pages appended from section-backed dirty bitmaps; excludes pages dropped on error paths. |
+| `rearm_vp_calls_5s` | calls | interval | `DirtyStats::rearm_vp_calls` | Initial `VirtualProtect(..., PAGE_READONLY, ...)` attempts per contiguous run in `rearm()` (does not double-count `small_view` retries). |
+| `rearm_pages_5s` | pages | interval | `DirtyStats::rearm_pages` | Pages covered by those `rearm()` attempts. |
+| `drain_ms_5s` | ms (2 dp) | interval | `DirtyStats::drain_ns` | Wall time inside `written()` (includes `WATCHES` mutex wait, `GetWriteWatch`, and bitmap draining); does **not** include `rearm()` or `reset()` time. |
+
+---
+
+## Log Event: `pocketvin windows futex contention diagnostics (5s interval)`
+
+Emitted on `#[cfg(windows)]` builds from `crates/pengvin-vk/src/vk/feed.rs` when **both** `POCKETVIN_DIAGNOSTICS=1` (to emit the 5 s log) **and** `PENGVIN_TEST_WAIT_COST` (strictly required to collect cycle counts and bucket metrics) are set. Counters live in `crates/pengvin-linux/src/futex_windows.rs` (`SLEPT`, `ALERTED`, `BucketStats`).
+
+- **Gating:** `costs_counted()` checks `std::env::var_os("PENGVIN_TEST_WAIT_COST").is_some()` (cached in `LazyLock<bool>`). Plain `POCKETVIN_DIAGNOSTICS=1` alone does **not** enable `QueryThreadCycleTime` or `try_lock()` contention tracking.
+- **Overhead note:** When enabled, `Bucket::lock()` calls `try_lock()` first (falling back to blocking `lock()` on `WouldBlock`) to count contention. Overhead has not been measured on ROG Ally Z1E hardware.
+- **Snapshot semantics:** `wait_cost_take()` resets each atomic field with `swap(0, Ordering::Relaxed)` (no lost increments; approximate cross-field alignment).
+
+| Field | Unit | Window | Source | What It Does **NOT** Measure |
+| --- | --- | --- | --- | --- |
+| `slept_calls_5s` | count | interval | `SLEPT.calls` | Calls that went down the wait path (`NtWaitForAlertByThreadId` / `WaitOnAddress`). |
+| `slept_cycles_5s` | cycles | interval | `SLEPT.cycles` | Thread cycles from `QueryThreadCycleTime`, not wall-clock latency or contention across cores. |
+| `alerted_calls_5s` | count | interval | `ALERTED.calls` | Calls that went down the wake/alert path. |
+| `alerted_cycles_5s` | cycles | interval | `ALERTED.cycles` | Thread cycles spent alerting waiters, not waiter wake-up latency. |
+| `bucket_lock_attempts_5s` | count | interval | `BucketStats::lock_attempts` | `Bucket::lock()` acquisitions across waits and wakes while `costs_counted()` is true. |
+| `bucket_lock_contentions_5s` | count | interval | `BucketStats::lock_contentions` | `try_lock()` returning `WouldBlock`; does **not** measure how long the waiter blocked. |
+| `bucket_max_sleepers_5s` | waiters | interval peak | `BucketStats::max_sleepers` | Peak `Vec<Sleeper>::len()` observed upon entering `Bucket::lock()`. |
+| `bucket_collisions_5s` | loops | interval | `BucketStats::collisions` | `wake_bitset_at()` loop iterations where at least one sleeper in the bucket had `s.at != at` (not distinct colliding addresses). |
+| `wake_loops_5s` | loops | interval | `BucketStats::wake_loops` | Total loop iterations in `wake_bitset_at()` for calls with `loops != 0`. |
+| `wake_fanout_5s` | waiters | interval | `BucketStats::wake_fanout` | Total sleepers woken across `wake_bitset_at()` calls with `loops != 0`. |
+| `wake_max_fanout_5s` | waiters | interval peak | `BucketStats::wake_max_fanout` | Peak sleepers woken by a single `wake_bitset_at()` call. |
+
+---
+
+## Log Event: `pocketvin windows unified-memory fallback diagnostics (5s interval)`
+
+Emitted on `#[cfg(windows)]` builds from `crates/pengvin-vk/src/vk/feed.rs` when `POCKETVIN_DIAGNOSTICS=1`. Counters live in `crates/pengvin-vk/src/um.rs` (`WinUmStats`).
+
+- **Gating:** Strictly `pengvin_apu::diagnostics_enabled()` (`POCKETVIN_DIAGNOSTICS=1`).
+- **Snapshot semantics:** `win_um_stats_take()` uses per-field `swap(0, Ordering::Relaxed)` (no lost increments; approximate cross-field alignment).
+
+| Field | Unit | Window | Source | What It Does **NOT** Measure |
+| --- | --- | --- | --- | --- |
+| `dense_pool_skipped_calls_5s` | calls | interval | `WinUmStats::dense_pool_skipped_calls` | Calls entering `dense_pool()` on Windows when `um::get()` is `Some` — counted **before** Unix-only eligibility checks (`shows_device_memory`, `ordered_moves()`, `dma_buf`, `ram_side_full()`), so not all would have used dense pools on Linux. |
+| `dense_pool_skipped_mib_5s` | MiB (`>> 20`) | interval | `WinUmStats::dense_pool_skipped_bytes` | Requested bytes for those bypassed calls (truncated down to whole MiB). |
+| `dense_heap_skipped_calls_5s` | calls | interval | `WinUmStats::dense_heap_skipped_calls` | `pool_leaving()` calls on Windows where `dense == true`. |
+| `dense_heap_skipped_mib_5s` | MiB (`>> 20`) | interval | `WinUmStats::dense_heap_skipped_bytes` | Requested bytes for those bypassed `dense_heap()` calls (truncated down to whole MiB). |
+| `plain_pool_skipped_calls_5s` | calls | interval | `WinUmStats::plain_pool_skipped_calls` | Windows calls to `plain_pool()` (always returns `None`). |
+| `plain_pool_skipped_mib_5s` | MiB (`>> 20`) | interval | `WinUmStats::plain_pool_skipped_bytes` | Requested bytes for those bypassed `plain_pool()` calls (truncated down to whole MiB). |
+| `pool_whole_reveals_flushed_5s` | calls | interval | `WinUmStats::pool_whole_reveals_flushed` | `flush_pending_reveals()` invocations from `pool_whole()` when `any_lent \|\| shown_any` is true. |
+| `pool_whole_reveal_ms_5s` | ms (2 dp) | interval | `WinUmStats::pool_whole_reveal_ns` | Wall-clock duration inside those `flush_pending_reveals()` calls; excludes subsequent `placed::asked()` work. |
+
+---
+
 ## Known Sampling & Accounting Limitations
 
 1. **Snapshot inputs in `residency.rs::vram_low()`:** Populates `physical_total`, `host_available`, `process_limit_remaining` (`pengvin_linux::mem::before_limit()` — Linux cgroup v2 remaining limit; Windows stub always returns `None`), `gpu_heap_budget`, `gpu_heap_usage`, and `streaming_cache_bytes` (live allocated chunk capacity `decoded_allocated_live_bytes()`, upper bound on reclaimable chunk backing — excludes `HashMap`, keys, and allocator metadata). `shader_cache_bytes` remains `0` (`Default`).
 2. **`ProfileMode::Off` vs tight memory:** In `pengvin-apu/src/memory.rs::MemoryCoordinator::evaluate()`, `raw` pressure classification still runs when `profile.is_tight_memory()` is true (e.g., 16 GB devices) even under `ProfileMode::Off`. This does not alter runtime behavior unless `POCKETVIN_UMA_COORDINATOR=1` is set.
-3. **MiB truncation in logs:** Fields ending in `_mib` use `bytes >> 20`. Internally, `CoordinatorStats` retains exact `u64` byte counts.
+3. **MiB truncation in logs:** Fields ending in `_mib` use `bytes >> 20`. Internally, `CoordinatorStats`, `WinUmStats`, and `ExtraDiagStats` retain exact `u64` byte counts.
 4. **Driver-side vs Rust-side shadow tracking:** `changed_shadow_entries` and `zero_shadow_entries` observe Rust-side `feed/` shadow tracking only. Enabling `POCKETVIN_NO_SHADOW=1` changes the Mesa flag (`no_smem`) without removing Rust-side shadow tracking.
 5. **`trim_decoded()` trigger condition (`dstorage.rs` / `blocks.rs`):** Baseline (`POCKETVIN_UMA_COORDINATOR` off) still trims only when a worker is idle, `idle.check` fires, **and** `available <= blocks::reserve_bytes()`. When `POCKETVIN_UMA_COORDINATOR=1` is enabled and `defer_noncritical_work` is active while decoded chunk storage is non-empty, idle workers also trigger `trim_decoded()` once via `should_trim_decoded_for_coordinator()` (clears automatically once shards drain). Busy workers still wait until they become idle.
-6. **No real hardware baseline yet:** All counters are unit-tested (`pengvin-apu`) and CI-verified on Linux and Windows, but have not yet been collected on a real Steam Deck or ROG Ally Z1 Extreme.
+6. **Windows telemetry unit tests vs runtime validation:** Windows CI tests (`mem::dirty::dirty_stats_tests`, `futex::tests`) validate the snapshot/reset counter logic only — **not** the underlying VEH, `GetWriteWatch`, futex wait/wake, or UM allocation behavior.
+7. **No real hardware baseline yet:** All counters are unit-tested and CI-verified on Linux and Windows, but have not yet been collected on a real Steam Deck or ROG Ally Z1 Extreme. On Windows, collect the full set including futex metrics with `POCKETVIN_DIAGNOSTICS=1 PENGVIN_TEST_WAIT_COST=1`.
 
 ---
 
